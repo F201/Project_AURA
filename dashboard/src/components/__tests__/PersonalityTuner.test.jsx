@@ -1,58 +1,72 @@
-import { render, screen, fireEvent } from '@testing-library/react'
-import { describe, it, expect, vi } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import PersonalityTuner from '../PersonalityTuner'
 
+const mockApiFetch = vi.fn()
+vi.mock('../../lib/api', () => ({
+    apiFetch: (...args) => mockApiFetch(...args),
+}))
+
 const mockSettings = {
-    provider: 'openai',
-    model: 'gpt-4o',
+    provider: 'openrouter',
+    model: 'deepseek/deepseek-v4.1-flash-1017',
     temperature: 0.7,
-    empathy: 80,
-    humor: 50,
-    formality: 20,
-    system_prompt: 'Test prompt'
+    language: 'id',
+    system_prompt: 'Test ASE Lab prompt',
 }
 
 describe('PersonalityTuner Component', () => {
-    it('renders with initial settings', () => {
-        render(<PersonalityTuner settings={mockSettings} onChange={() => {}} />)
-        
-        // Check if provider is selected
-        const openaiBtn = screen.getByText('OpenAI').closest('button')
-        expect(openaiBtn).toHaveClass('bg-primary')
-        
-        // Check if model name is in input
-        const modelInput = screen.getByDisplayValue('gpt-4o')
-        expect(modelInput).toBeInTheDocument()
-        
-        // Check if system prompt is in textarea
-        const promptArea = screen.getByDisplayValue('Test prompt')
-        expect(promptArea).toBeInTheDocument()
+    beforeEach(() => {
+        mockApiFetch.mockReset()
     })
 
-    it('calls onChange when provider is changed', () => {
-        const handleChange = vi.fn()
-        render(<PersonalityTuner settings={mockSettings} onChange={handleChange} />)
-        
-        const anthropicBtn = screen.getByText('Anthropic').closest('button')
-        fireEvent.click(anthropicBtn)
-        
-        expect(handleChange).toHaveBeenCalledWith({ provider: 'anthropic' })
+    it('renders loaded settings without removed sliders or Anthropic', async () => {
+        mockApiFetch.mockResolvedValueOnce(mockSettings)
+        render(<PersonalityTuner />)
+
+        expect(await screen.findByDisplayValue('deepseek/deepseek-v4.1-flash-1017')).toBeInTheDocument()
+        expect(screen.getByDisplayValue('Test ASE Lab prompt')).toBeInTheDocument()
+
+        // Removed controls must stay absent
+        expect(screen.queryByText('Anthropic')).not.toBeInTheDocument()
+        expect(screen.queryByText('Empathy')).not.toBeInTheDocument()
+        expect(screen.queryByText('Humor')).not.toBeInTheDocument()
+        expect(screen.queryByText('Formality')).not.toBeInTheDocument()
+        expect(screen.queryByText('Response Depth')).not.toBeInTheDocument()
     })
 
-    it('calls onChange when model name is typed', () => {
-        const handleChange = vi.fn()
-        render(<PersonalityTuner settings={mockSettings} onChange={handleChange} />)
-        
-        const modelInput = screen.getByDisplayValue('gpt-4o')
-        fireEvent.change(modelInput, { target: { value: 'claude-3-sonnet' } })
-        
-        expect(handleChange).toHaveBeenCalledWith({ model: 'claude-3-sonnet' })
+    it('switches provider and saves updated settings via PUT /settings', async () => {
+        mockApiFetch.mockResolvedValueOnce(mockSettings)
+        mockApiFetch.mockResolvedValueOnce({ ...mockSettings, provider: 'groq', model: 'llama-3.3-70b-versatile' })
+
+        render(<PersonalityTuner />)
+        await screen.findByDisplayValue('deepseek/deepseek-v4.1-flash-1017')
+
+        fireEvent.click(screen.getByText('Groq').closest('button'))
+        const modelInput = screen.getByDisplayValue('deepseek/deepseek-v4.1-flash-1017')
+        fireEvent.change(modelInput, { target: { value: 'llama-3.3-70b-versatile' } })
+
+        fireEvent.click(screen.getByRole('button', { name: /Save Settings/i }))
+
+        await waitFor(() => {
+            expect(mockApiFetch).toHaveBeenCalledWith(
+                '/settings',
+                expect.objectContaining({ method: 'PUT' })
+            )
+        })
+
+        const putCall = mockApiFetch.mock.calls.find(([, opts]) => opts?.method === 'PUT')
+        const body = JSON.parse(putCall[1].body)
+        expect(body.provider).toBe('groq')
+        expect(body.model).toBe('llama-3.3-70b-versatile')
+        expect(body.empathy).toBeUndefined()
+        expect(body.humor).toBeUndefined()
+        expect(body.formality).toBeUndefined()
     })
 
-    it('renders skeleton when settings are missing', () => {
-        render(<PersonalityTuner settings={null} onChange={() => {}} />)
-        // Skeleton has animate-pulse class
-        const skeleton = screen.getByRole('generic', { hidden: true }).querySelector('.animate-pulse')
-        expect(skeleton).toBeInTheDocument()
+    it('renders loading skeleton before settings resolve', () => {
+        mockApiFetch.mockImplementation(() => new Promise(() => {}))
+        const { container } = render(<PersonalityTuner />)
+        expect(container.querySelector('.animate-pulse')).toBeInTheDocument()
     })
 })

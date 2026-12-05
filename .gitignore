@@ -114,7 +114,10 @@ brain/
 /output
 /scripts/experimental
 /scripts/reference_audio
-/scripts
+/scripts/*
+!/scripts/run_hidden.js
+/data/
+.impeccable/
 *.pptx
 voice-agent/token.txt
 /.claude

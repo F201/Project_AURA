@@ -26,6 +26,10 @@ export class ExpressionLayer {
     const seq = ++this._seq
     this._cancel()
 
+    if (!Array.isArray(names) || names.length === 0 || names.includes('neutral')) {
+      return
+    }
+
     const allParams = []
     let fade = DEFAULT_FADE
 

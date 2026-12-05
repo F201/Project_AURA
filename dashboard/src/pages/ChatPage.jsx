@@ -1,57 +1,133 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { supabase } from '../lib/supabaseClient'
+import { AI_SERVICE, apiFetch } from '../lib/api'
 import Sidebar from '../components/Sidebar'
 import ChatHeader from '../components/ChatHeader'
 import ChatFeed from '../components/ChatFeed'
 import ChatInput from '../components/ChatInput'
-import { Presence } from '../components/Presence'
 import CallOverlay from '../components/CallOverlay'
-import SlideOver from '../components/SlideOver'
-import PersonalityTuner from '../components/PersonalityTuner'
-import KnowledgeBase from '../components/KnowledgeBase'
-import StatusCards from '../components/StatusCards'
-import SystemLogs from '../components/SystemLogs'
 import { getOrCreateIdentity } from '../lib/user'
-
-const AI_SERVICE = `http://${window.location.hostname}:8001/api/v1`
 
 export default function ChatPage() {
     const [conversations, setConversations] = useState([])
-    const [activeConvoId, setActiveConvoId] = useState(null)
+    const [activeConvoId, setActiveConvoId] = useState(() => {
+        try {
+            return localStorage.getItem('aura_active_convo_id') || null
+        } catch {
+            return null
+        }
+    })
     const [messages, setMessages] = useState([])
     const [isCallActive, setIsCallActive] = useState(false)
-    const [isAdminOpen, setIsAdminOpen] = useState(false)
-    const [settings, setSettings] = useState(null)
+    const [isSidebarOpen, setIsSidebarOpen] = useState(() => {
+        try {
+            if (window.innerWidth < 768) return false
+            const saved = localStorage.getItem('aura_sidebar_open')
+            return saved === null ? true : saved === 'true'
+        } catch {
+            return true
+        }
+    })
     const [isSending, setIsSending] = useState(false)
-    const feedRef = useRef(null)
-    const presenceRef = useRef(null)
-    const navigate = useNavigate()
-    const sessionModifiedRef = useRef(false)
 
-    // ─── Load data on mount ────────────────
-    useEffect(() => {
-        loadConversations()
-        loadSettings()
+    const selectConvo = useCallback((id) => {
+        setActiveConvoId(id)
+        try {
+            if (id) localStorage.setItem('aura_active_convo_id', id)
+            else localStorage.removeItem('aura_active_convo_id')
+        } catch {}
     }, [])
 
-    // ─── Load messages when active conversation changes ──
+    const setSidebarOpen = useCallback((next) => {
+        setIsSidebarOpen(prev => {
+            const val = typeof next === 'function' ? next(prev) : next
+            try { localStorage.setItem('aura_sidebar_open', String(val)) } catch {}
+            return val
+        })
+    }, [])
+
+    useEffect(() => {
+        const onKey = (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+                e.preventDefault()
+                setSidebarOpen(o => !o)
+            }
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+    }, [setSidebarOpen])
+    const feedRef = useRef(null)
+    const navigate = useNavigate()
+    const sessionModifiedRef = useRef(false)
+    const isSendingRef = useRef(false)
+
+    const loadConversations = useCallback(async () => {
+        try {
+            const data = await apiFetch('/chat/conversations')
+            if (data?.conversations) setConversations(data.conversations)
+        } catch (err) {
+            console.error('[AURA] Failed to load conversations:', err)
+        }
+    }, [])
+
+    const loadMessages = useCallback(async (convoId) => {
+        if (isSendingRef.current && activeConvoId === convoId) return
+        try {
+            const data = await apiFetch(`/chat/conversations/${convoId}/messages`)
+            const rows = (data?.messages || []).map((m, idx) => ({
+                id: m.id || `${convoId}-${idx}`,
+                role: m.role === 'assistant' ? 'aura' : m.role,
+                content: m.content,
+                emotion: m.emotion || 'neutral',
+                sources: m.sources || [],
+                conversation_id: convoId,
+            }))
+            setActiveConvoId(current => {
+                if (current === convoId) setMessages(rows)
+                return current
+            })
+        } catch (err) {
+            console.error('[AURA] Failed to load messages:', err)
+        }
+    }, [activeConvoId])
+
+    useEffect(() => {
+        loadConversations()
+    }, [loadConversations])
+
     useEffect(() => {
         if (activeConvoId) {
             loadMessages(activeConvoId)
-            sessionModifiedRef.current = false // Reset modification tracker on convo switch
+            sessionModifiedRef.current = false
+        } else {
+            setMessages([])
         }
-        else setMessages([])
-    }, [activeConvoId])
+    }, [activeConvoId, loadMessages])
 
-    // ─── Auto-scroll on new messages ────────────────
     useEffect(() => {
         if (feedRef.current) {
             feedRef.current.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' })
         }
     }, [messages])
 
-    // --- Tab-out Persistence ---
+    const finalizeSession = useCallback(async (convoId) => {
+        if (!convoId || !sessionModifiedRef.current) return
+        sessionModifiedRef.current = false
+        try {
+            const identity = getOrCreateIdentity()
+            await apiFetch('/chat/persist', {
+                method: 'POST',
+                body: JSON.stringify({
+                    conversation_id: convoId,
+                    identity,
+                    messages: [],
+                }),
+            })
+        } catch (err) {
+            console.error('[AURA] Persistence error:', err)
+        }
+    }, [])
+
     useEffect(() => {
         const handleVisibilityChange = () => {
             if (document.visibilityState === 'hidden' && activeConvoId) {
@@ -60,124 +136,72 @@ export default function ChatPage() {
         }
         document.addEventListener('visibilitychange', handleVisibilityChange)
         return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
-    }, [activeConvoId])
+    }, [activeConvoId, finalizeSession])
 
-    // ─── Data fetching ──────────────────────────────
-    const loadConversations = async () => {
-        const { data } = await supabase
-            .from('conversations')
-            .select('*')
-            .not('title', 'ilike', 'Voice Session%')
-            .not('title', 'ilike', 'New Conversation%')
-            .order('updated_at', { ascending: false })
-        if (data) setConversations(data)
-    }
-
-    const loadMessages = async (convoId) => {
-        // If we are currently sending a message to this conversation, avoid overwriting
-        // the optimistic local state with a stale DB fetch (which might not have the new msg yet).
-        if (isSending && activeConvoId === convoId) {
-            console.log('[AURA] Skipping loadMessages during sending to prevent UI flicker');
-            return;
-        }
-
-        const { data } = await supabase
-            .from('messages')
-            .select('*')
-            .eq('conversation_id', convoId)
-            .order('created_at', { ascending: true })
-
-        // If we switched away while loading, don't update
-        setActiveConvoId(current => {
-            if (current === convoId && data) {
-                setMessages(data)
-            }
-            return current
-        })
-    }
-
-    const loadSettings = async () => {
-        const { data } = await supabase.from('personality_settings').select('*').eq('id', 1).single()
-        if (data) setSettings(data)
-    }
-
-    const updateSettings = async (patch) => {
-        const updated = { ...settings, ...patch, updated_at: new Date().toISOString() }
-        setSettings(updated)
-        await supabase.from('personality_settings').update(patch).eq('id', 1)
-    }
-
-    // ─── Session Persistence ────────────────────────
-    const finalizeSession = async (convoId) => {
-        if (!convoId || !sessionModifiedRef.current) return
-
-        console.log(`[AURA] Finalizing session for LTM: ${convoId}`)
-        sessionModifiedRef.current = false // Immediately reset to prevent double-calls
-
+    const handleDeleteConversation = async (id) => {
         try {
-            const identity = getOrCreateIdentity()
-            await fetch(`${AI_SERVICE}/chat/persist`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    conversation_id: convoId,
-                    identity: identity,
-                    messages: []
-                }),
-            })
+            await apiFetch(`/chat/conversations/${id}`, { method: 'DELETE' })
+            setConversations(prev => prev.filter(c => c.id !== id))
+            if (activeConvoId === id) {
+                selectConvo(null)
+                setMessages([])
+            }
         } catch (err) {
-            console.error('[AURA] Persistence error:', err)
+            console.error('[AURA] Failed to delete conversation:', err)
         }
     }
 
-    // ─── New chat ───────────────────────────────────
     const handleNewChat = async () => {
-        // Persist the current session before starting a new one
         if (activeConvoId) finalizeSession(activeConvoId)
-
-        const { data } = await supabase
-            .from('conversations')
-            .insert({ title: 'New Chat' })
-            .select()
-            .single()
-        if (data) {
-            setConversations((prev) => [data, ...prev])
-            setActiveConvoId(data.id)
+        try {
+            const created = await apiFetch('/chat/conversations', {
+                method: 'POST',
+                body: JSON.stringify({ title: 'New Chat' }),
+            })
+            if (created?.id) {
+                setConversations(prev => [created, ...prev])
+                selectConvo(created.id)
+                setMessages([])
+            }
+        } catch (err) {
+            console.error('[AURA] Failed to create conversation:', err)
         }
     }
 
-    const isSendingRef = useRef(false)
-
-    // ─── Send message ──────────────────────────────
     const handleSend = useCallback(async (text) => {
         if (isSendingRef.current) return
 
         isSendingRef.current = true
         setIsSending(true)
-        sessionModifiedRef.current = true // Mark session as modified
+        sessionModifiedRef.current = true
 
         let convoId = activeConvoId
         if (!convoId) {
-            const { data } = await supabase
-                .from('conversations')
-                .insert({ title: text.slice(0, 50) })
-                .select()
-                .single()
-            if (!data) {
+            try {
+                const created = await apiFetch('/chat/conversations', {
+                    method: 'POST',
+                    body: JSON.stringify({ title: text.slice(0, 50) }),
+                })
+                convoId = created.id
+                selectConvo(convoId)
+                setConversations(prev => [created, ...prev])
+            } catch (err) {
+                console.error('[AURA] Could not create conversation:', err)
                 isSendingRef.current = false
                 setIsSending(false)
                 return
             }
-            convoId = data.id
-            setActiveConvoId(convoId)
-            setConversations((prev) => [data, ...prev])
         }
 
-        const tempUserMsg = { id: `temp-${Date.now()}`, role: 'user', content: text, conversation_id: convoId }
-        setMessages((prev) => [...prev, tempUserMsg])
+        const tempUserMsg = {
+            id: `temp-${Date.now()}`,
+            role: 'user',
+            content: text,
+            conversation_id: convoId,
+        }
+        setMessages(prev => [...prev, tempUserMsg])
 
         const identity = getOrCreateIdentity()
-        setIsSending(true)
         try {
             const res = await fetch(`${AI_SERVICE}/chat`, {
                 method: 'POST',
@@ -187,102 +211,132 @@ export default function ChatPage() {
 
             if (!res.ok) throw new Error(`API error: ${res.status}`)
 
-            // Placeholder for AI message
             const aiMsgId = `temp-ai-${Date.now()}`
-            setMessages((prev) => [...prev, {
+            setMessages(prev => [...prev, {
                 id: aiMsgId,
                 role: 'aura',
                 content: '',
+                status: 'Menghubungkan ke AURA...',
                 emotion: 'neutral',
+                sources: [],
+                tools_used: [],
                 conversation_id: convoId,
             }])
 
             const reader = res.body.getReader()
             const decoder = new TextDecoder()
+            let sseBuffer = ''
             let fullText = ''
-            let lastEmotion = 'neutral'
 
             while (true) {
                 const { done, value } = await reader.read()
                 if (done) break
 
-                const chunk = decoder.decode(value)
-                const lines = chunk.split('\n')
+                sseBuffer += decoder.decode(value, { stream: true })
+                const parts = sseBuffer.split('\n\n')
+                sseBuffer = parts.pop() || ''
 
-                for (const line of lines) {
-                    if (line.startsWith('data: ')) {
-                        try {
-                            const data = JSON.parse(line.slice(6))
-                            if (data.text) {
-                                fullText += data.text
-
-                                // Scrub residual [emotion] tags, including partial ones at the end, for a clean UI
-                                const scrubbedText = fullText
-                                    .replace(/\[[\s\S]*?\]/g, '') // Remove complete tags
-                                    .replace(/\[[\s\S]*$/g, '')   // Hide partial tags at the end of the stream
-                                    .trim()
-
-                                setMessages(prev => prev.map(m =>
-                                    m.id === aiMsgId ? { ...m, content: scrubbedText } : m
-                                ))
-                            }
-                            if (data.emotion) {
-                                lastEmotion = data.emotion
-                                setMessages(prev => prev.map(m =>
-                                    m.id === aiMsgId ? { ...m, emotion: lastEmotion } : m
-                                ))
-                            }
-                        } catch (e) {
-                            // Partial JSON or heartbeat
+                for (const part of parts) {
+                    const line = part.split('\n').find(l => l.startsWith('data: '))
+                    if (!line) continue
+                    const raw = line.slice(6).trim()
+                    if (!raw || raw === '[DONE]') continue
+                    try {
+                        const ev = JSON.parse(raw)
+                        if (ev.type === 'status') {
+                            setMessages(prev => prev.map(m =>
+                                m.id === aiMsgId ? { ...m, status: ev.message || '' } : m
+                            ))
+                        } else if (ev.type === 'tool' && ev.tool) {
+                            setMessages(prev => prev.map(m =>
+                                m.id === aiMsgId
+                                    ? { ...m, tools_used: [...(m.tools_used || []), ev.tool] }
+                                    : m
+                            ))
+                        } else if (ev.type === 'sources' && ev.sources) {
+                            setMessages(prev => prev.map(m =>
+                                m.id === aiMsgId ? { ...m, sources: ev.sources } : m
+                            ))
+                        } else if (ev.type === 'emotion' && ev.emotion) {
+                            setMessages(prev => prev.map(m =>
+                                m.id === aiMsgId ? { ...m, emotion: ev.emotion } : m
+                            ))
+                        } else if (ev.type === 'token' || ev.text) {
+                            fullText += (ev.text || '')
+                            setMessages(prev => prev.map(m =>
+                                m.id === aiMsgId ? { ...m, content: fullText, status: '' } : m
+                            ))
+                        } else if (ev.type === 'done') {
+                            setMessages(prev => prev.map(m =>
+                                m.id === aiMsgId ? { ...m, status: '' } : m
+                            ))
                         }
+                    } catch {
+                        // ignore malformed SSE chunk
                     }
                 }
             }
 
-            // Sync with DB after stream ends to ensure backend has persisted the full interaction
-            setTimeout(() => loadMessages(convoId), 500)
-
-            // If it was the first message, update the title
-            if (convoId === activeConvoId && messages.length <= 1) {
-                await supabase
-                    .from('conversations')
-                    .update({ title: text.slice(0, 50), updated_at: new Date().toISOString() })
-                    .eq('id', convoId)
+            setTimeout(() => {
                 loadConversations()
-            }
+            }, 400)
         } catch (err) {
             console.error('[AURA] Chat error:', err)
-            setMessages((prev) => [...prev, {
+            setMessages(prev => [...prev, {
                 id: `temp-err-${Date.now()}`,
                 role: 'aura',
-                content: "Hmm, my connection to the other side seems shaky right now~ Try again?",
+                content: 'Hmm, koneksi ke layanan AI AURA sedang bermasalah. Coba lagi sebentar ya!',
                 emotion: 'dizzy',
             }])
         } finally {
             isSendingRef.current = false
             setIsSending(false)
         }
-    }, [activeConvoId, AI_SERVICE, loadConversations, loadMessages])
+    }, [activeConvoId, loadConversations])
 
     return (
-        <div className="flex h-screen overflow-hidden bg-bg-light text-slate-900 font-sans selection:bg-primary/20">
-
-            {/* Sidebar (Left) */}
-            <div className="w-[var(--sidebar-w)] shrink-0 border-r border-slate-700/50 bg-slate-900 z-20">
-                <Sidebar
-                    conversations={conversations}
-                    activeId={activeConvoId}
-                    onSelect={(id) => {
-                        if (activeConvoId && id !== activeConvoId) finalizeSession(activeConvoId)
-                        setActiveConvoId(id)
-                    }}
-                    onNewChat={handleNewChat}
+        <div className="flex h-screen overflow-hidden bg-bg-light text-slate-900 font-sans selection:bg-primary/20 relative">
+            {/* Mobile click-away backdrop */}
+            {isSidebarOpen && (
+                <div
+                    onClick={() => setSidebarOpen(false)}
+                    className="fixed inset-0 bg-slate-950/40 z-30 md:hidden"
+                    aria-hidden="true"
                 />
+            )}
+
+            <div
+                aria-hidden={!isSidebarOpen}
+                className={`fixed inset-y-0 left-0 z-40 md:static md:z-20 shrink-0 border-r border-slate-700/50 bg-slate-900 transition-all duration-200 overflow-hidden ${isSidebarOpen
+                    ? 'w-[var(--sidebar-w)] translate-x-0'
+                    : 'w-0 -translate-x-full md:translate-x-0 border-r-0 pointer-events-none invisible'
+                    }`}
+            >
+                <div className="w-[var(--sidebar-w)] h-full">
+                    <Sidebar
+                        conversations={conversations}
+                        activeId={activeConvoId}
+                        onSelect={(id) => {
+                            if (activeConvoId && id !== activeConvoId) finalizeSession(activeConvoId)
+                            selectConvo(id)
+                            if (window.innerWidth < 768) setSidebarOpen(false)
+                        }}
+                        onNewChat={() => {
+                            handleNewChat()
+                            if (window.innerWidth < 768) setSidebarOpen(false)
+                        }}
+                        onDelete={handleDeleteConversation}
+                        onClose={() => setSidebarOpen(false)}
+                    />
+                </div>
             </div>
 
-            {/* Main Interactive Region */}
             <main className="flex-1 flex flex-col relative overflow-hidden">
                 <ChatHeader
+                    isSidebarOpen={isSidebarOpen}
+                    onOpenSidebar={() => setSidebarOpen(true)}
+                    onNewChat={handleNewChat}
+                    activeTitle={conversations.find(c => c.id === activeConvoId)?.title}
                     onCallStart={() => {
                         if (activeConvoId) finalizeSession(activeConvoId)
                         setIsCallActive(true)
@@ -293,7 +347,7 @@ export default function ChatPage() {
 
                 <div ref={feedRef} className="flex-1 overflow-y-auto px-6 py-8 custom-scrollbar">
                     <div className="max-w-3xl mx-auto w-full">
-                        <ChatFeed messages={messages} />
+                        <ChatFeed messages={messages} onSuggestionClick={handleSend} />
                     </div>
                 </div>
 
@@ -304,7 +358,6 @@ export default function ChatPage() {
                 </div>
             </main>
 
-            {/* Immersive Interaction Layer (Old UI Revert) */}
             {isCallActive && (
                 <CallOverlay
                     onClose={() => setIsCallActive(false)}

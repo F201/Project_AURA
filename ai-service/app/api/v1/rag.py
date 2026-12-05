@@ -27,6 +27,17 @@ async def upload_file(background_tasks: BackgroundTasks, file: UploadFile = File
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+@router.get("/list")
+def list_documents():
+    return {"documents": rag_service.list_documents()}
+
+
+@router.delete("/{source}")
+def delete_document(source: str):
+    deleted = rag_service.delete_document(source)
+    return {"status": "deleted", "source": source, "chunks_deleted": deleted}
+
+
 @router.get("/search")
 def search(q: str):
     results = rag_service.search(q)

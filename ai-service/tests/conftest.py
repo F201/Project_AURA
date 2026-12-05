@@ -9,12 +9,14 @@ from pathlib import Path
 import pytest
 from dotenv import load_dotenv
 
-# ── Add ai-service root to sys.path so `app.*` imports resolve ───────────────
+# ── Add ai-service and project root to sys.path so `app.*` and `core.*` resolve ──
 AI_SERVICE_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(AI_SERVICE_DIR))
+PROJECT_ROOT = AI_SERVICE_DIR.parent
+for _p in (str(AI_SERVICE_DIR), str(PROJECT_ROOT)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 # ── Load .env from project root ───────────────────────────────────────────────
-PROJECT_ROOT = AI_SERVICE_DIR.parent
 env_path = PROJECT_ROOT / ".env"
 if not env_path.exists():
     env_path = AI_SERVICE_DIR / ".env"

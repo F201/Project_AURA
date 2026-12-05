@@ -4,28 +4,28 @@ from core.services.settings import settings_service
 
 router = APIRouter()
 
-PROVIDERS = ["openrouter", "openai", "anthropic", "groq", "ollama"]
+PROVIDERS = ["openrouter", "openai", "groq", "ollama"]
+
 
 class SettingsPatch(BaseModel):
     system_prompt: str | None = None
-    model:         str | None = None
-    provider:      str | None = None
-    temperature:   float | None = None
-    max_tokens:    int | None = None
-    empathy:       int | None = None
-    humor:         int | None = None
-    formality:     int | None = None
+    model: str | None = None
+    provider: str | None = None
+    temperature: float | None = None
+    language: str | None = None
 
 
 class ApiKeysPatch(BaseModel):
     openrouter_api_key: str | None = None
-    deepgram_api_key:   str | None = None
-    cartesia_api_key:   str | None = None
-    anthropic_api_key:  str | None = None
-    groq_api_key:       str | None = None
-    ollama_base_url:    str | None = None
-    livekit_url:        str | None = None
-    livekit_api_key:    str | None = None
+    firecrawl_api_key: str | None = None
+    firecrawl_base_url: str | None = None
+    semantic_scholar_api_key: str | None = None
+    deepgram_api_key: str | None = None
+    cartesia_api_key: str | None = None
+    groq_api_key: str | None = None
+    ollama_base_url: str | None = None
+    livekit_url: str | None = None
+    livekit_api_key: str | None = None
     livekit_api_secret: str | None = None
 
 
@@ -49,9 +49,11 @@ def list_providers():
 @router.get("/keys")
 async def get_api_keys():
     keys = await settings_service.get_api_keys()
-    # Return masked values — just signals whether the key is configured
-    return {k: ("set" if (v and str(v).strip()) else None)
-            for k, v in keys.items() if k != "id"}
+    return {
+        k: ("set" if (v and str(v).strip()) else None)
+        for k, v in keys.items()
+        if k not in ("id", "updated_at")
+    }
 
 
 @router.put("/keys")

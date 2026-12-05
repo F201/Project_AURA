@@ -108,3 +108,10 @@ xlsxwriter==3.2.9
 xxhash==3.6.0
 yarl==1.22.0
 zstandard==0.25.0
+# Local CPU embeddings, local OCR, and local Indonesian voice (zero API key required)
+fastembed>=0.5.0
+rapidocr-onnxruntime>=1.4.0
+pypdfium2>=4.30.0
+faster-whisper>=1.1.0
+edge-tts>=6.1.12
+av>=14.0.0
