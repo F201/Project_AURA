@@ -1,80 +1,113 @@
 /**
- * PM2 ecosystem — AURA multi-service launcher.
+ * PM2 ecosystem — AURA multi-service launcher (zero console popups on Windows).
  *
- * Usage:
- *   pm2 delete all && pm2 start   # clean start
- *   pm2 stop all                  # stop all
- *   pm2 restart all               # restart all
- *   pm2 logs                      # tail all logs (colour-coded per service)
- *   pm2 monit                     # live dashboard
- *   pm2 delete all                # remove from process list
- *
- * First run: npm install -g pm2
- *
+ * Always starts `ai-service` (SQLite + Research + Local Voice API) and `dashboard`.
+ * Automatically includes `token-server` & `voice-agent` ONLY when LIVEKIT_URL and
+ * LIVEKIT_API_KEY are configured in `.env`.
  */
+const fs = require("fs");
+const path = require("path");
 
-module.exports = {
-  apps: [
-    {
-      name: "ai-service",
-      cwd: "./ai-service",
-      script: "./venv/Scripts/python.exe",
-      args: "-m uvicorn app.main:app --host 0.0.0.0 --port 8001",
-      watch: ["app"],
-      ignore_watch: ["__pycache__", "*.pyc", "tests"],
-      autorestart: true,
-      max_restarts: 10,
-      restart_delay: 2000,
-      interpreter: "none",
-      env: {
-        PYTHONUNBUFFERED: "1",
-        PYTHONIOENCODING: "utf-8",
-      },
+const ROOT = __dirname;
+const RUN_HIDDEN = path.resolve(ROOT, "scripts", "run_hidden.js");
+const DELUSION_VENV_PY = path.resolve(ROOT, "..", "backend", ".venv", "Scripts", "python.exe");
+const VITE_BIN = path.resolve(ROOT, "dashboard", "node_modules", "vite", "bin", "vite.js");
+
+function resolvePython(localVenvRelative) {
+  const candidates = [
+    path.resolve(ROOT, localVenvRelative),
+    DELUSION_VENV_PY,
+    "python",
+  ];
+  for (const c of candidates) {
+    if (c === "python" || fs.existsSync(c)) return c;
+  }
+  return "python";
+}
+
+function readEnvFile(envPath) {
+  const out = {};
+  if (!fs.existsSync(envPath)) return out;
+  for (const line of fs.readFileSync(envPath, "utf8").split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Za-z0-9_]+)\s*=\s*(.*)\s*$/);
+    if (m) out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+
+const envVars = readEnvFile(path.resolve(ROOT, ".env"));
+const HAS_LIVEKIT = Boolean(envVars.LIVEKIT_URL && envVars.LIVEKIT_API_KEY && envVars.LIVEKIT_API_SECRET);
+
+const AI_PYTHON = resolvePython("ai-service/venv/Scripts/python.exe");
+const VOICE_PYTHON = resolvePython("voice-agent/venv/Scripts/python.exe");
+const PYTHONPATH = `${ROOT}${path.delimiter}${path.resolve(ROOT, "ai-service")}`;
+
+const apps = [
+  {
+    name: "ai-service",
+    cwd: path.resolve(ROOT, "ai-service"),
+    script: RUN_HIDDEN,
+    args: [AI_PYTHON, "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"],
+    watch: false,
+    autorestart: true,
+    max_restarts: 10,
+    restart_delay: 2000,
+    windowsHide: true,
+    env: {
+      PYTHONPATH,
+      PYTHONUNBUFFERED: "1",
+      PYTHONIOENCODING: "utf-8",
     },
+  },
+  {
+    name: "dashboard",
+    cwd: path.resolve(ROOT, "dashboard"),
+    script: VITE_BIN,
+    args: ["--host"],
+    watch: false,
+    autorestart: true,
+    max_restarts: 5,
+    restart_delay: 3000,
+    windowsHide: true,
+    env: {
+      BROWSER: "none",
+    },
+  },
+];
 
+if (HAS_LIVEKIT) {
+  apps.push(
     {
       name: "token-server",
-      cwd: "./voice-agent",
-      script: "./venv/Scripts/python.exe",
-      args: "token_server.py",
+      cwd: path.resolve(ROOT, "voice-agent"),
+      script: RUN_HIDDEN,
+      args: [VOICE_PYTHON, "token_server.py"],
       watch: false,
       autorestart: true,
       max_restarts: 10,
       restart_delay: 2000,
-      interpreter: "none",
+      windowsHide: true,
       env: {
         PYTHONUNBUFFERED: "1",
         PYTHONIOENCODING: "utf-8",
       },
     },
-
     {
       name: "voice-agent",
-      cwd: "./voice-agent",
-      script: "python",
-      args: "agent.py dev",
+      cwd: path.resolve(ROOT, "voice-agent"),
+      script: RUN_HIDDEN,
+      args: [VOICE_PYTHON, "agent.py", "start"],
       watch: false,
       autorestart: true,
-      windowsHide: true,
       max_restarts: 10,
       restart_delay: 3000,
-      interpreter: "none",
+      windowsHide: true,
       env: {
         PYTHONUNBUFFERED: "1",
         PYTHONIOENCODING: "utf-8",
       },
-    },
+    }
+  );
+}
 
-    {
-      name: "dashboard",
-      cwd: "./dashboard",
-      script: "cmd",
-      args: "/c npm run dev -- --host",
-      watch: false,
-      autorestart: true,
-      max_restarts: 5,
-      restart_delay: 3000,
-      interpreter: "none",
-    },
-  ],
-};
+module.exports = { apps };

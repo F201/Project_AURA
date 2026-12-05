@@ -1,12 +1,33 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { AvatarRenderer } from './AvatarRenderer'
-
 import { getOrCreateIdentity } from '../lib/user'
+
+const STT_LANG_OPTIONS = [
+    { value: 'id', label: 'ID', title: 'Speech Recognition: Bahasa Indonesia' },
+    { value: 'en', label: 'EN', title: 'Speech Recognition: English' },
+    { value: 'auto', label: 'Auto', title: 'Speech Recognition: Auto (ID / EN only)' },
+]
 
 export default function CallOverlay({ onClose, conversationId }) {
     const [status, setStatus] = useState('connecting')
+    const [voiceActivity, setVoiceActivity] = useState('idle') // 'idle' | 'loading_voice' | 'searching'
+    const [voiceStatusMsg, setVoiceStatusMsg] = useState('')
     const [elapsed, setElapsed] = useState(0)
     const [muted, setMuted] = useState(false)
+    const [sttLang, setSttLang] = useState(() => {
+        try {
+            const saved = localStorage.getItem('aura_stt_language')
+            return ['id', 'en', 'auto'].includes(saved) ? saved : 'id'
+        } catch {
+            return 'id'
+        }
+    })
+    const sttLangRef = useRef(sttLang)
+    const [viewport, setViewport] = useState(() => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+    }))
+
     const roomRef = useRef(null)
     const timerRef = useRef(null)
     const avatarRef = useRef(null)
@@ -14,23 +35,46 @@ export default function CallOverlay({ onClose, conversationId }) {
     const analyserRef = useRef(null)
     const lipRafRef = useRef(null)
     const speakTimeoutRef = useRef(null)
-    // Unique room per session so server-side agent always starts fresh on reconnect
     const sessionRoomRef = useRef(`aura-room-${Date.now()}`)
 
-    // ─── Connect to LiveKit ──────────────────────
+    // Keep full-screen Live2D canvas centered on window resize
+    useEffect(() => {
+        const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+    }, [])
+
+    const cleanup = useCallback(() => {
+        if (timerRef.current) clearInterval(timerRef.current)
+        if (lipRafRef.current) cancelAnimationFrame(lipRafRef.current)
+        if (speakTimeoutRef.current) {
+            clearTimeout(speakTimeoutRef.current)
+            speakTimeoutRef.current = null
+        }
+        if (audioCtxRef.current) {
+            audioCtxRef.current.close().catch(() => {})
+            audioCtxRef.current = null
+        }
+        if (roomRef.current) {
+            roomRef.current.disconnect()
+            roomRef.current = null
+        }
+        document.getElementById('aura-agent-audio')?.remove()
+    }, [])
+
+    // ─── Direct Hands-Free LiveKit WebRTC Connection ──────────────────────────
     useEffect(() => {
         let cancelled = false
 
         const ctx = new AudioContext()
         audioCtxRef.current = ctx
-        ctx.resume().catch(() => { })
+        ctx.resume().catch(() => {})
 
         const connect = async () => {
             try {
                 const { Room, RoomEvent, Track } = await import('livekit-client')
                 const identity = getOrCreateIdentity()
 
-                // Fetch token from token server
                 let url = `http://${window.location.hostname}:8082/getToken?room=${encodeURIComponent(sessionRoomRef.current)}&identity=${encodeURIComponent(identity)}`
                 if (conversationId) url += `&conversation_id=${encodeURIComponent(conversationId)}`
 
@@ -68,13 +112,19 @@ export default function CallOverlay({ onClose, conversationId }) {
                             avatarRef.current?.setMouthOpen(active ? Math.min(0.55, rms * 10) : 0)
 
                             if (active) {
-                                if (speakTimeoutRef.current) { clearTimeout(speakTimeoutRef.current); speakTimeoutRef.current = null }
+                                if (speakTimeoutRef.current) {
+                                    clearTimeout(speakTimeoutRef.current)
+                                    speakTimeoutRef.current = null
+                                }
+                                avatarRef.current?.setSearching(false)
                                 avatarRef.current?.setSpeaking(true)
+                                setVoiceActivity('idle')
+                                setVoiceStatusMsg('')
                             } else if (!speakTimeoutRef.current) {
                                 speakTimeoutRef.current = setTimeout(() => {
                                     avatarRef.current?.setSpeaking(false)
                                     speakTimeoutRef.current = null
-                                }, 600)
+                                }, 500)
                             }
                         }
                         tick()
@@ -90,12 +140,43 @@ export default function CallOverlay({ onClose, conversationId }) {
                         const msg = JSON.parse(new TextDecoder().decode(payload))
                         if (msg.type === 'expression') {
                             avatarRef.current?.setExpression(msg.expressions, msg.duration)
+                        } else if (msg.type === 'voice_status') {
+                            if (msg.state === 'searching') {
+                                setVoiceActivity('searching')
+                                setVoiceStatusMsg(msg.message || 'Researching...')
+                                avatarRef.current?.setSearching(true)
+                            } else if (msg.state === 'loading_voice') {
+                                setVoiceActivity('loading_voice')
+                                setVoiceStatusMsg(msg.message || 'Loading voice & CUDA graphs...')
+                                avatarRef.current?.setSearching(false)
+                            } else if (msg.state === 'ready') {
+                                setVoiceActivity('idle')
+                                setVoiceStatusMsg('')
+                                avatarRef.current?.setSearching(false)
+                            }
                         }
-                    } catch { }
+                    } catch {}
+                })
+
+                room.on(RoomEvent.ParticipantConnected, () => {
+                    try {
+                        const langPayload = new TextEncoder().encode(
+                            JSON.stringify({ type: 'stt_language', language: sttLangRef.current })
+                        )
+                        room.localParticipant.publishData(langPayload, { reliable: true, topic: 'avatar' }).catch(() => {})
+                    } catch {}
                 })
 
                 await room.connect(lkUrl, token)
                 await room.localParticipant.setMicrophoneEnabled(true)
+
+                // Sync preferred STT language immediately upon joining the room
+                try {
+                    const langPayload = new TextEncoder().encode(
+                        JSON.stringify({ type: 'stt_language', language: sttLangRef.current })
+                    )
+                    await room.localParticipant.publishData(langPayload, { reliable: true, topic: 'avatar' })
+                } catch {}
 
                 if (!cancelled) {
                     setStatus('connected')
@@ -116,19 +197,7 @@ export default function CallOverlay({ onClose, conversationId }) {
             window.removeEventListener('beforeunload', handleUnload)
             cleanup()
         }
-    }, [conversationId])
-
-    const cleanup = useCallback(() => {
-        if (timerRef.current) clearInterval(timerRef.current)
-        if (lipRafRef.current) cancelAnimationFrame(lipRafRef.current)
-        if (speakTimeoutRef.current) { clearTimeout(speakTimeoutRef.current); speakTimeoutRef.current = null }
-        if (audioCtxRef.current) { audioCtxRef.current.close(); audioCtxRef.current = null }
-        if (roomRef.current) {
-            roomRef.current.disconnect()
-            roomRef.current = null
-        }
-        document.getElementById('aura-agent-audio')?.remove()
-    }, [])
+    }, [conversationId, cleanup])
 
     const handleHangup = () => {
         cleanup()
@@ -143,6 +212,22 @@ export default function CallOverlay({ onClose, conversationId }) {
         setMuted(newMuted)
     }, [muted])
 
+    const handleSttLangChange = useCallback(async (nextLang) => {
+        setSttLang(nextLang)
+        sttLangRef.current = nextLang
+        try { localStorage.setItem('aura_stt_language', nextLang) } catch {}
+        const room = roomRef.current
+        if (!room?.localParticipant) return
+        try {
+            const payload = new TextEncoder().encode(
+                JSON.stringify({ type: 'stt_language', language: nextLang })
+            )
+            await room.localParticipant.publishData(payload, { reliable: true, topic: 'avatar' })
+        } catch (err) {
+            console.warn('[AURA] Failed to publish STT language:', err)
+        }
+    }, [])
+
     const formatTime = (s) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
 
     return (
@@ -154,17 +239,55 @@ export default function CallOverlay({ onClose, conversationId }) {
 
             {/* ── Live2D Avatar — centered ── */}
             <div className="absolute inset-0 flex items-center justify-center">
-                <AvatarRenderer ref={avatarRef} width={window.innerWidth} height={window.innerHeight} />
+                <AvatarRenderer ref={avatarRef} width={viewport.width} height={viewport.height} />
             </div>
 
-            {/* ── Controls — bottom center ── */}
-            <div className="absolute bottom-12 left-1/2 -translate-x-1/2 flex flex-col items-center gap-8 w-full max-w-md px-6">
+            {/* ── STT Language Switcher — minimal top-right pill ── */}
+            <div className="absolute top-6 right-6 z-10 flex items-center gap-1.5 px-2 py-1.5 rounded-full bg-white/90 border border-slate-200 shadow-sm backdrop-blur-md">
+                <span className="material-icons-round text-sm text-slate-400 pl-1.5" title="Voice Input Language (STT)">
+                    translate
+                </span>
+                {STT_LANG_OPTIONS.map((opt) => (
+                    <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => handleSttLangChange(opt.value)}
+                        title={opt.title}
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-all cursor-pointer ${
+                            sttLang === opt.value
+                                ? 'bg-[#f97316] text-white shadow-sm'
+                                : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+                        }`}
+                    >
+                        {opt.label}
+                    </button>
+                ))}
+            </div>
+
+            {/* ── Controls — bottom center (original UI) ── */}
+            <div className="absolute bottom-12 left-1/2 -translate-x-1/2 flex flex-col items-center gap-6 w-full max-w-md px-6">
+                {/* Live research / CUDA warmup pill */}
+                {status === 'connected' && voiceStatusMsg && (
+                    <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-full bg-white/95 border border-orange-200 shadow-lg shadow-orange-500/10 text-xs font-semibold text-slate-700 max-w-full animate-in fade-in slide-in-from-bottom-2 duration-200">
+                        <span className={`material-icons-round text-base text-primary shrink-0 ${voiceActivity === 'loading_voice' ? 'animate-spin' : 'animate-pulse'}`}>
+                            {voiceActivity === 'loading_voice' ? 'autorenew' : 'travel_explore'}
+                        </span>
+                        <span className="truncate">{voiceStatusMsg}</span>
+                    </div>
+                )}
+
                 <div className="text-center">
                     <h2 className="text-slate-900 text-3xl font-black tracking-tight mb-1 uppercase">Project AURA</h2>
-                    <p className="text-primary font-black tracking-[0.3em] text-[10px] uppercase">
+                    <p className="text-primary font-black tracking-[0.3em] text-[10px] uppercase tabular-nums">
                         {status === 'connecting' && 'Establishing Connection...'}
-                        {status === 'connected' && `Live Interaction — ${formatTime(elapsed)}`}
-                        {status === 'error' && 'Neural Link Failed'}
+                        {status === 'connected' && (
+                            voiceActivity === 'searching'
+                                ? `Researching — ${formatTime(elapsed)}`
+                                : voiceActivity === 'loading_voice'
+                                    ? 'Preparing Voice Engine...'
+                                    : `Live Interaction — ${formatTime(elapsed)}`
+                        )}
+                        {status === 'error' && 'Voice Connection Failed'}
                     </p>
                 </div>
 
@@ -172,9 +295,12 @@ export default function CallOverlay({ onClose, conversationId }) {
                     {/* Visualizer */}
                     {status === 'connected' && (
                         <div className="flex items-end gap-1.5 h-12">
-                            {[...Array(12)].map((_, i) => (
-                                <div key={i} className="w-1.5 bg-primary/20 rounded-full animate-bounce"
-                                    style={{ height: `${20 + Math.random() * 80}%`, animationDuration: `${0.6 + Math.random()}s` }} />
+                            {[38, 65, 90, 50, 75, 100, 60, 85, 45, 70, 55, 35].map((h, i) => (
+                                <div
+                                    key={i}
+                                    className="w-1.5 bg-primary/25 rounded-full animate-bounce"
+                                    style={{ height: `${h}%`, animationDuration: `${0.6 + (i % 4) * 0.18}s` }}
+                                />
                             ))}
                         </div>
                     )}
@@ -183,6 +309,7 @@ export default function CallOverlay({ onClose, conversationId }) {
                     <button
                         type="button"
                         onClick={handleHangup}
+                        aria-label="Close voice overlay"
                         className="w-20 h-20 rounded-full bg-slate-900 hover:bg-red-600 flex items-center justify-center text-white shadow-2xl transition-all duration-300 hover:scale-110 active:scale-95 group cursor-pointer"
                     >
                         <span className="material-icons-round text-4xl group-hover:rotate-90 transition-transform">close</span>
@@ -192,9 +319,10 @@ export default function CallOverlay({ onClose, conversationId }) {
                     <button
                         type="button"
                         onClick={toggleMute}
+                        aria-label={muted ? 'Unmute microphone' : 'Mute microphone'}
                         className={`w-12 h-12 rounded-full border flex items-center justify-center transition-all duration-300 cursor-pointer ${
-                            muted 
-                                ? 'bg-red-500 border-red-500 text-white hover:bg-red-600' 
+                            muted
+                                ? 'bg-red-500 border-red-500 text-white hover:bg-red-600'
                                 : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100 hover:border-slate-300'
                         }`}
                         title={muted ? 'Unmute microphone' : 'Mute microphone'}

@@ -1,31 +1,78 @@
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pydantic import BaseModel
 import io
 import logging
 import asyncio
-from pypdf import PdfReader
 from uuid import UUID
+
 from app.models.chat import SessionRequest, SessionResponse, MemoryExtractionRequest
 from app.api.v1.chat import verify_internal_api_key
+from core.services.db import db
+from core.services.engine import memory_engine
 from core.services.memory import memory_service
-from core.services.prompter import prompter
-from core.services.llm import llm_service
 from core.services.settings import settings_service
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
+
+class CreateFactRequest(BaseModel):
+    identity: str = "anonymous"
+    fact: str
+    category: str = "general"
+    importance: float = 0.7
+
+
+@router.get("/list")
+async def list_memories(identity: str | None = None, limit: int = 100):
+    items = await memory_service.list_memories(identity=identity, limit=limit)
+    return {"memories": items, "count": len(items)}
+
+
+@router.post("/facts")
+async def add_fact(req: CreateFactRequest):
+    if not req.fact.strip():
+        raise HTTPException(status_code=400, detail="Fact cannot be empty")
+    saved = await memory_service.upsert_fact(
+        identity=req.identity,
+        fact=req.fact,
+        category=req.category,
+        importance=req.importance,
+    )
+    return {"status": "success", "memory": saved}
+
+
+@router.delete("/{memory_id}")
+async def delete_memory(memory_id: str):
+    deleted = await memory_service.delete_memory(memory_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return {"status": "deleted", "id": memory_id}
+
+
+@router.get("/stats")
+async def get_stats():
+    return await asyncio.to_thread(db.get_stats)
+
+
+@router.get("/logs")
+async def get_logs(limit: int = 100):
+    logs = await asyncio.to_thread(db.list_logs, limit)
+    return {"logs": logs}
+
+
 @router.post("/upload")
-async def upload_memory(file: UploadFile = File(...), _ = Depends(verify_internal_api_key)):
+async def upload_memory(file: UploadFile = File(...), _=Depends(verify_internal_api_key)):
     filename = file.filename
     content = await file.read()
     text = ""
 
     if filename.endswith(".pdf"):
         try:
+            from pypdf import PdfReader
             pdf = PdfReader(io.BytesIO(content))
             for page in pdf.pages:
-                text += page.extract_text() + "\n"
+                text += (page.extract_text() or "") + "\n"
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Invalid PDF: {str(e)}")
     else:
@@ -34,35 +81,32 @@ async def upload_memory(file: UploadFile = File(...), _ = Depends(verify_interna
     if not text.strip():
         return {"status": "skipped", "reason": "Empty text"}
 
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=500,
-        chunk_overlap=50
-    )
-    chunks = splitter.split_text(text)
+    chunks = [text[i : i + 500] for i in range(0, len(text), 450) if text[i : i + 500].strip()]
 
     count = 0
     for chunk in chunks:
         await memory_service.store(
             text=chunk,
-            metadata={"source": filename, "type": "document"}
+            metadata={"source": filename, "type": "document"},
         )
         count += 1
 
     return {"status": "success", "file": filename, "chunks_ingested": count}
 
+
 @router.get("/search")
-async def search_memory(query: str, limit: int = 3, _ = Depends(verify_internal_api_key)):
-    results = await memory_service.search(query, limit)
+async def search_memory(query: str, limit: int = 5, identity: str | None = None):
+    results = await memory_service.search_detailed(query, limit=limit, identity=identity)
     return {"query": query, "results": results}
 
 
 @router.post("/session", response_model=SessionResponse)
-async def get_voice_session(request: SessionRequest, _ = Depends(verify_internal_api_key)):
+async def get_voice_session(request: SessionRequest, _=Depends(verify_internal_api_key)):
     conv_id = await memory_service.get_or_create_conversation(
-        request.identity, 
-        request.title
+        request.identity,
+        request.title or "Voice Session",
     )
-    
+
     if not conv_id:
         raise HTTPException(status_code=500, detail="Failed to initialize session")
 
@@ -74,40 +118,20 @@ async def get_voice_session(request: SessionRequest, _ = Depends(verify_internal
     return SessionResponse(
         conversation_id=str(conv_id),
         is_returning_user=bool(ltm),
-        long_term_memory=ltm
+        long_term_memory=ltm,
     )
 
 
 @router.post("/extract")
-async def extract_and_save(request: MemoryExtractionRequest, _ = Depends(verify_internal_api_key)):
-    text_to_process = request.chat_text
-    
-    if not text_to_process:
-        from uuid import UUID
-        history = await memory_service.get_history(UUID(request.conversation_id), n=50)
-        text_to_process = "\n".join([f"{m.role}: {m.content}" for m in history])
-
-    if not text_to_process.strip():
-        return {"status": "skipped", "reason": "No text to extract"}
-
-    messages = prompter.build_extraction_prompt(text_to_process)
-
-    response = await asyncio.to_thread(llm_service.generate, messages)
-    extracted_text = response.get("text", "")
-
-    if "NO_FACTS" in extracted_text or not extracted_text.strip():
-        return {"status": "skipped", "reason": "No new facts found"}
-
-    await memory_service.save_long_term_memory(
-        request.identity,
-        extracted_text,
-        request.conversation_id
+async def extract_and_save(request: MemoryExtractionRequest, _=Depends(verify_internal_api_key)):
+    saved = await memory_engine.extract_and_save_facts(
+        request.conversation_id, identity=request.identity
     )
+    return {"status": "success", "facts_saved": len(saved), "extracted": saved}
 
-    return {"status": "success", "extracted": extracted_text}
 
 @router.get("/history/{conversation_id}")
-async def get_history(conversation_id: str, n: int = 50, _ = Depends(verify_internal_api_key)):
+async def get_history(conversation_id: str, n: int = 50, _=Depends(verify_internal_api_key)):
     try:
         history = await memory_service.get_history(UUID(conversation_id), n)
         return {"history": history}

@@ -62,7 +62,7 @@ const EXPRESSION_TO_MOOD = {
   wink: 'playful',
 }
 
-const STATE = { IDLE: 'idle', SPEAKING: 'speaking' }
+const STATE = { IDLE: 'idle', SPEAKING: 'speaking', SEARCHING: 'searching' }
 
 const MOODS = {
   neutral: { mouthForm: 0, browForm: 0, browRaise: 0, eyeSmile: 0 },
@@ -109,8 +109,31 @@ let _idleLayer = null
 let _trackingLayer = null
 let _expressionLayer = null
 
+let _modelBaseHeight = null
+
+function layoutModel(width, height) {
+  if (!_app || !_model) return
+  const baseH = _modelBaseHeight || (_model.height / (_model.scale.y || 1))
+  _modelBaseHeight = baseH
+  const autoScale = (height / baseH) * 1.4
+  _model.scale.set(autoScale)
+  _model.anchor.set(0.5, 0.0)
+  _model.position.set(width * 0.5, 0)
+}
+
+function resizeSingleton(width, height) {
+  if (!_app) return
+  if (_app.screen.width !== width || _app.screen.height !== height) {
+    _app.renderer.resize(width, height)
+  }
+  layoutModel(width, height)
+}
+
 function initSingleton(width, height) {
-  if (_app) return
+  if (_app) {
+    resizeSingleton(width, height)
+    return
+  }
 
   _app = new PIXI.Application({
     backgroundAlpha: 0,
@@ -124,14 +147,10 @@ function initSingleton(width, height) {
   Live2DModel.from(MODEL_URL, { autoInteract: false })
     .then((model) => {
       _model = model
+      _modelBaseHeight = model.height
       _app.stage.addChild(model)
 
-      const logicalW = _app.screen.width
-      const logicalH = _app.screen.height
-      const autoScale = (logicalH / model.height) * 1.4
-      model.scale.set(autoScale)
-      model.anchor.set(0.5, 0.0)
-      model.position.set(logicalW * 0.5, 0)
+      layoutModel(_app.screen.width, _app.screen.height)
 
       const core = model.internalModel.coreModel
       const origCoreUpdate = core.update.bind(core)
@@ -434,7 +453,19 @@ export const AvatarRenderer = forwardRef(function AvatarRenderer(props, ref) {
     },
 
     setSpeaking(active) {
-      _state = active ? STATE.SPEAKING : STATE.IDLE
+      if (active) {
+        _state = STATE.SPEAKING
+      } else if (_state === STATE.SPEAKING) {
+        _state = STATE.IDLE
+      }
+    },
+
+    setSearching(active) {
+      if (active) {
+        _state = STATE.SEARCHING
+      } else if (_state === STATE.SEARCHING) {
+        _state = STATE.IDLE
+      }
     },
 
     setParameter(name, value) {

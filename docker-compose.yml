@@ -1,33 +1,38 @@
 services:
+  # ── Core AI Service (SQLite default + Hybrid Memory + Research Agent + Local OCR/Embeddings) ──
   ai-service:
-    build: ./ai-service
+    build:
+      context: .
+      dockerfile: ai-service/Dockerfile
     container_name: aura_ai
-    restart: always
+    restart: unless-stopped
     env_file:
       - .env
     environment:
-      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY}
+      - PYTHONPATH=/workspace
+      - DB_BACKEND=${DB_BACKEND:-sqlite}
+      - SQLITE_DB_PATH=/workspace/data/aura.db
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-local}
+      - FIRECRAWL_BASE_URL=${DOCKER_FIRECRAWL_BASE_URL:-http://firecrawl:3002/v2}
+    depends_on:
+      - firecrawl
     ports:
       - "8001:8000"
     volumes:
-      - ./ai-service:/app
+      - ./core:/workspace/core
+      - ./ai-service:/workspace/ai-service
+      - ./data:/workspace/data
       - huggingface_cache:/root/.cache/huggingface
     networks:
       - aura-net
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
 
+  # ── Web Dashboard (React + Live2D Avatar + Research Cards + Memory Inspector) ──
   dashboard:
     build:
       context: ./dashboard
       dockerfile: Dockerfile.dev
     container_name: aura_dashboard
-    restart: always
+    restart: unless-stopped
     env_file:
       - .env
     ports:
@@ -38,37 +43,155 @@ services:
     networks:
       - aura-net
 
+  # ── Local Self-Hosted Firecrawl Stack (No Firecrawl API key required) ──
+  firecrawl-redis:
+    image: redis:7-alpine
+    container_name: aura_firecrawl_redis
+    restart: unless-stopped
+    command: redis-server --bind 0.0.0.0
+    networks:
+      - aura-net
+
+  firecrawl-nuq-postgres:
+    image: ghcr.io/firecrawl/nuq-postgres:latest
+    container_name: aura_firecrawl_nuq_postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - aura-net
+
+  firecrawl-rabbitmq:
+    image: rabbitmq:3-alpine
+    container_name: aura_firecrawl_rabbitmq
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - aura-net
+
+  firecrawl-playwright:
+    image: ghcr.io/firecrawl/playwright-service:latest
+    container_name: aura_firecrawl_playwright
+    restart: unless-stopped
+    environment:
+      - PORT=3000
+      - BLOCK_MEDIA=true
+    networks:
+      - aura-net
+
+  firecrawl-searxng:
+    image: searxng/searxng:latest
+    container_name: aura_firecrawl_searxng
+    restart: unless-stopped
+    volumes:
+      - ./infra/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks:
+      - aura-net
+
+  firecrawl:
+    image: ghcr.io/firecrawl/firecrawl:latest
+    container_name: aura_firecrawl
+    restart: unless-stopped
+    depends_on:
+      firecrawl-redis:
+        condition: service_started
+      firecrawl-playwright:
+        condition: service_started
+      firecrawl-searxng:
+        condition: service_started
+      firecrawl-nuq-postgres:
+        condition: service_healthy
+      firecrawl-rabbitmq:
+        condition: service_healthy
+    environment:
+      - PORT=3002
+      - HOST=0.0.0.0
+      - REDIS_URL=redis://firecrawl-redis:6379
+      - REDIS_RATE_LIMIT_URL=redis://firecrawl-redis:6379
+      - PLAYWRIGHT_MICROSERVICE_URL=http://firecrawl-playwright:3000/scrape
+      - SEARXNG_ENDPOINT=http://firecrawl-searxng:8080
+      - POSTGRES_HOST=firecrawl-nuq-postgres
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=postgres
+      - NUQ_DATABASE_URL=postgresql://postgres:postgres@firecrawl-nuq-postgres:5432/postgres
+      - NUQ_DATABASE_URL_LISTEN=postgresql://postgres:postgres@firecrawl-nuq-postgres:5432/postgres
+      - NUQ_RABBITMQ_URL=amqp://firecrawl-rabbitmq:5672
+      - USE_DB_AUTHENTICATION=false
+      - NUM_WORKERS_PER_QUEUE=2
+    ports:
+      - "3002:3002"
+    networks:
+      - aura-net
+
+  # ── Local LiveKit WebRTC Server (Zero cloud account needed: devkey/secret) ──
+  livekit:
+    image: livekit/livekit-server:latest
+    container_name: aura_livekit
+    restart: unless-stopped
+    command: --dev --bind 0.0.0.0
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "7882:7882/udp"
+    networks:
+      - aura-net
+
+  # ── Voice Agent (Hands-free Indonesian LiveKit WebRTC: faster-whisper + Edge/Piper TTS) ──
   voice-agent:
     build:
       context: ./voice-agent
       dockerfile: Dockerfile
     container_name: aura_voice_agent
-    restart: always
+    restart: unless-stopped
     env_file:
       - .env
+    environment:
+      - AI_SERVICE_URL=http://ai-service:8000/api/v1/chat/voice
+      - LIVEKIT_URL=ws://livekit:7880
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
+      - STT_TYPE=${STT_TYPE:-whisper}
+      - STT_LANGUAGE=${STT_LANGUAGE:-id}
+      - STT_MODEL=${STT_MODEL:-base}
+      - TTS_TYPE=${TTS_TYPE:-edge}
+      - TTS_LANGUAGE=${TTS_LANGUAGE:-id}
+      - QWEN_TTS_LANGUAGE=${QWEN_TTS_LANGUAGE:-Auto}
     depends_on:
       - ai-service
+      - livekit
     volumes:
       - ./voice-agent:/app
       - huggingface_cache:/root/.cache/huggingface
     networks:
       - aura-net
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
 
+  # ── LiveKit Token Server ──
   token-server:
     build:
       context: ./voice-agent
       dockerfile: Dockerfile.token
     container_name: aura_token_server
-    restart: always
+    restart: unless-stopped
     env_file:
       - .env
+    environment:
+      - LIVEKIT_URL=${LIVEKIT_URL:-ws://localhost:7880}
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret}
+    depends_on:
+      - livekit
     ports:
       - "8082:8082"
     networks:

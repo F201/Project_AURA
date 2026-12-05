@@ -5,53 +5,70 @@
   --color-primary: #f77f1d;
   --color-primary-light: #ffa94d;
   --color-bg-light: #f8f7f5;
-  --font-family-display: 'Plus Jakarta Sans', 'Space Grotesk', sans-serif;
-  --font-family-admin: 'Space Grotesk', sans-serif;
+  --font-family-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-family-admin: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --border-radius-lg: 0.5rem;
   --border-radius-xl: 0.75rem;
   --border-radius-2xl: 1rem;
 }
 
-/* ─── Base ───────────────────────────────────── */
+:root {
+  --sidebar-w: 272px;
+}
+
+/* ─── Base & Browser Surfaces ────────────────── */
 body {
   font-family: var(--font-family-display);
   background: var(--color-bg-light);
+  color: #0f172a;
+  caret-color: var(--color-primary);
   -webkit-font-smoothing: antialiased;
 }
 
-/* ─── Scrollbar ──────────────────────────────── */
-.custom-scrollbar::-webkit-scrollbar {
+::selection {
+  background: rgba(247, 127, 29, 0.18);
+  color: #0f172a;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ─── Scrollbars ─────────────────────────────── */
+.custom-scrollbar::-webkit-scrollbar,
+.custom-scrollbar-dark::-webkit-scrollbar {
   width: 6px;
 }
 
-.custom-scrollbar::-webkit-scrollbar-track {
+.custom-scrollbar::-webkit-scrollbar-track,
+.custom-scrollbar-dark::-webkit-scrollbar-track {
   background: transparent;
 }
 
 .custom-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(247, 127, 29, 0.15);
-  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.14);
+  border-radius: 999px;
 }
 
-/* ─── Gradient ───────────────────────────────── */
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.25);
+}
+
+.custom-scrollbar-dark::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+.custom-scrollbar-dark::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+/* ─── Brand Gradient ─────────────────────────── */
 .aura-gradient {
   background: linear-gradient(135deg, var(--color-primary), var(--color-primary-light));
-}
-
-/* ─── Slider thumb ───────────────────────────── */
-.slider-thumb::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  background: var(--color-primary);
-  cursor: pointer;
-  border-radius: 50%;
-  border: 2px solid white;
-  box-shadow: 0 0 10px rgba(247, 127, 29, 0.4);
-}
-
-/* ─── Terminal text glow ─────────────────────── */
-.terminal-text {
-  text-shadow: 0 0 5px rgba(247, 127, 29, 0.3);
 }
