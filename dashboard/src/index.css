@@ -72,3 +72,44 @@ body {
 .aura-gradient {
   background: linear-gradient(135deg, var(--color-primary), var(--color-primary-light));
 }
+
+/* ─── Avatar Bubble & Anime Cue Motion ───────── */
+@keyframes auraFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-7px); }
+}
+
+@keyframes auraPop {
+  0% { opacity: 0; transform: scale(0.72) translateY(8px); }
+  65% { opacity: 1; transform: scale(1.06) translateY(-2px); }
+  100% { opacity: 1; transform: scale(1) translateY(0px); }
+}
+
+@keyframes auraRayPulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.92); }
+  50% { opacity: 1; transform: scale(1.08); }
+}
+
+@keyframes auraDropFall {
+  0% { opacity: 0; transform: translateY(-3px); }
+  40% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(6px); }
+}
+
+.aura-float {
+  animation: auraFloat 2.4s ease-in-out infinite;
+}
+
+.aura-pop {
+  animation: auraPop 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.aura-ray-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: auraRayPulse 1.5s ease-in-out infinite;
+}
+
+.aura-drop-fall {
+  animation: auraDropFall 1.3s ease-in infinite;
+}
