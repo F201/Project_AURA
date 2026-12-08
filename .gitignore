@@ -117,6 +117,8 @@ _agents/
 /scripts/*
 !/scripts/run_hidden.js
 /data/
+/art/
+/dashboard/public/models/aura-ase/
 .impeccable/
 *.pptx
 voice-agent/token.txt

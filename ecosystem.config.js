@@ -13,9 +13,12 @@ const RUN_HIDDEN = path.resolve(ROOT, "scripts", "run_hidden.js");
 const DELUSION_VENV_PY = path.resolve(ROOT, "..", "backend", ".venv", "Scripts", "python.exe");
 const VITE_BIN = path.resolve(ROOT, "dashboard", "node_modules", "vite", "bin", "vite.js");
 
-function resolvePython(localVenvRelative) {
+function resolvePython(serviceDir) {
   const candidates = [
-    path.resolve(ROOT, localVenvRelative),
+    path.resolve(ROOT, serviceDir, "venv", "Scripts", "python.exe"),
+    path.resolve(ROOT, serviceDir, ".venv", "Scripts", "python.exe"),
+    path.resolve(ROOT, "venv", "Scripts", "python.exe"),
+    path.resolve(ROOT, ".venv", "Scripts", "python.exe"),
     DELUSION_VENV_PY,
     "python",
   ];
@@ -38,8 +41,8 @@ function readEnvFile(envPath) {
 const envVars = readEnvFile(path.resolve(ROOT, ".env"));
 const HAS_LIVEKIT = Boolean(envVars.LIVEKIT_URL && envVars.LIVEKIT_API_KEY && envVars.LIVEKIT_API_SECRET);
 
-const AI_PYTHON = resolvePython("ai-service/venv/Scripts/python.exe");
-const VOICE_PYTHON = resolvePython("voice-agent/venv/Scripts/python.exe");
+const AI_PYTHON = resolvePython("ai-service");
+const VOICE_PYTHON = resolvePython("voice-agent");
 const PYTHONPATH = `${ROOT}${path.delimiter}${path.resolve(ROOT, "ai-service")}`;
 
 const apps = [

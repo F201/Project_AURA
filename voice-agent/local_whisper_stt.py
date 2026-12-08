@@ -41,8 +41,49 @@ def _resample_to_16k(audio_f32: np.ndarray, sample_rate: int) -> np.ndarray:
         return np.interp(x_new, x_old, audio_f32).astype(np.float32)
 
 
+def _normalize_speech_audio(audio_f32: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+    """Remove DC offset, trim excessive dead silence with generous padding, and normalize quiet mic speech."""
+    if len(audio_f32) == 0:
+        return audio_f32
+
+    out = audio_f32.astype(np.float32, copy=True)
+    out -= float(np.mean(out))
+
+    # Trim extreme leading/trailing near-zero padding while preserving 250ms margins
+    pad = int(0.25 * sample_rate)
+    if len(out) > pad * 3:
+        active = np.flatnonzero(np.abs(out) > 0.002)
+        if len(active) > 0:
+            start = max(0, int(active[0]) - pad)
+            end = min(len(out), int(active[-1]) + pad)
+            out = out[start:end]
+
+    # Normalize quiet headset/laptop mics toward ~-19 dBFS RMS without boosting pure silence
+    rms = float(np.sqrt(np.mean(out * out))) if len(out) > 0 else 0.0
+    if rms > 0.002:
+        gain = min(8.0, 0.11 / rms)
+        if gain > 1.15:
+            out *= gain
+        peak = float(np.max(np.abs(out)))
+        if peak > 0.95:
+            out *= 0.95 / peak
+
+    return out
+
+
 class LocalWhisperSTT(stt.STT):
     ALLOWED_AUTO_LANGUAGES = {"id", "en", "ms"}
+    BILINGUAL_PROMPT = (
+        "Percakapan santai bilingual Bahasa Indonesia dan English dengan AURA di ASE Lab. "
+        "Contoh: gimana cara solve soal LeetCode Two Sum, reverse string palindrome, "
+        "hash map, array, algorithm, Python, debugging, paper arXiv, Semantic Scholar, "
+        "RAG, fine-tuning, dan LLM."
+    )
+    ENGLISH_PROMPT = (
+        "Natural English conversation with AURA at ASE Lab about software engineering, "
+        "coding interviews, LeetCode, Two Sum, palindrome, reverse string, algorithms, "
+        "Python, RAG, fine-tuning, LLM, and arXiv research papers."
+    )
 
     def __init__(
         self,
@@ -50,10 +91,10 @@ class LocalWhisperSTT(stt.STT):
         model_size: str = "small",
         language: str = "id",
         fallback_language: str = "id",
-        device: str = "cuda",
-        compute_type: str = "int8_float16",
-        beam_size: int = 2,
-        cpu_threads: int = 6,
+        device: str = "cpu",
+        compute_type: str = "int8",
+        beam_size: int = 5,
+        cpu_threads: int = 8,
     ):
         super().__init__(
             capabilities=stt.STTCapabilities(streaming=False, interim_results=False)
@@ -148,17 +189,14 @@ class LocalWhisperSTT(stt.STT):
         t0 = time.perf_counter()
         model = self._ensure_model()
         lang_arg = self._resolve_lang_arg(language)
-        prompt = (
-            "Bahasa Indonesia dan English. AURA, ASE Lab, RAG, fine-tuning, LLM, arXiv."
-            if lang_arg in (None, "id")
-            else "English conversation with AURA at ASE Lab about software engineering, RAG, fine-tuning, and AI research."
-        )
+        prompt = self.BILINGUAL_PROMPT if lang_arg in (None, "id") else self.ENGLISH_PROMPT
         segments, info = model.transcribe(
             audio_f32,
             language=lang_arg,
             initial_prompt=prompt,
             beam_size=self._beam_size,
             best_of=1,
+            temperature=(0.0, 0.2),
             vad_filter=False,
             condition_on_previous_text=False,
             without_timestamps=True,
@@ -178,9 +216,10 @@ class LocalWhisperSTT(stt.STT):
             segments, info = model.transcribe(
                 audio_f32,
                 language=self._fallback_language,
-                initial_prompt="Bahasa Indonesia dan English. AURA, ASE Lab, RAG, fine-tuning, LLM, arXiv.",
+                initial_prompt=self.BILINGUAL_PROMPT,
                 beam_size=self._beam_size,
                 best_of=1,
+                temperature=(0.0, 0.2),
                 vad_filter=False,
                 condition_on_previous_text=False,
                 without_timestamps=True,
@@ -208,6 +247,7 @@ class LocalWhisperSTT(stt.STT):
 
         audio_f32 = pcm16.astype(np.float32) / 32768.0
         audio_f32 = _resample_to_16k(audio_f32, frame.sample_rate)
+        audio_f32 = _normalize_speech_audio(audio_f32, 16000)
 
         text, detected_lang = await asyncio.to_thread(self._transcribe_sync, audio_f32, language)
 

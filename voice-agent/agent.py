@@ -8,6 +8,18 @@ import threading
 from typing import Annotated
 
 from dotenv import load_dotenv
+
+# Never route local LiveKit / AI service traffic through stale shell proxies or missing temp CA bundles
+for _proxy_var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    _val = os.environ.get(_proxy_var, "")
+    if "127.0.0.1" in _val or "localhost" in _val:
+        os.environ.pop(_proxy_var, None)
+for _ca_var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+    _ca_val = os.environ.get(_ca_var, "")
+    if _ca_val and not os.path.exists(_ca_val):
+        os.environ.pop(_ca_var, None)
+os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,::1")
+
 import aiohttp
 import torch
 from livekit import agents, rtc
@@ -50,6 +62,8 @@ STT_LANGUAGE     = os.getenv("STT_LANGUAGE", "id")
 STT_MODEL        = os.getenv("STT_MODEL", "small")
 STT_DEVICE       = os.getenv("STT_DEVICE", "cpu")
 STT_COMPUTE_TYPE = os.getenv("STT_COMPUTE_TYPE", "int8")
+STT_BEAM_SIZE    = int(os.getenv("STT_BEAM_SIZE", "5"))
+STT_CPU_THREADS  = int(os.getenv("STT_CPU_THREADS", "8"))
 
 TTS_TYPE         = os.getenv("TTS_TYPE", "qwen").lower()
 TTS_LANGUAGE     = os.getenv("TTS_LANGUAGE", "id")
@@ -61,8 +75,8 @@ LOCAL_STT_SINGLETON = (
         language=STT_LANGUAGE,
         device=STT_DEVICE,
         compute_type=STT_COMPUTE_TYPE,
-        beam_size=2,
-        cpu_threads=6,
+        beam_size=STT_BEAM_SIZE,
+        cpu_threads=STT_CPU_THREADS,
     )
     if STT_TYPE != "deepgram" or not DEEPGRAM_KEY
     else None
@@ -356,6 +370,14 @@ async def voice_session(ctx: agents.JobContext):
 
     stt_state = {"plugin": LOCAL_STT_SINGLETON, "lang": STT_LANGUAGE}
 
+    def _map_deepgram_lang(lang: str) -> str:
+        norm = (lang or "id").strip().lower()
+        if norm in ("auto", "multi"):
+            return "multi"
+        if norm in ("en", "en-us", "en-gb"):
+            return "en"
+        return "id"
+
     @ctx.room.on("data_received")
     def _on_data_received(packet: rtc.DataPacket):
         try:
@@ -365,9 +387,14 @@ async def voice_session(ctx: agents.JobContext):
                 new_lang = str(msg.get("language") or "id").strip().lower()
                 stt_state["lang"] = new_lang
                 plugin = stt_state.get("plugin")
-                if plugin is not None and hasattr(plugin, "set_language"):
-                    applied = plugin.set_language(new_lang)
-                    logger.info(f"[STT] Live language switch from client -> {applied}")
+                if plugin is not None:
+                    if hasattr(plugin, "set_language"):
+                        applied = plugin.set_language(new_lang)
+                        logger.info(f"[STT] Live language switch from client -> {applied}")
+                    elif hasattr(plugin, "update_options"):
+                        dg_lang = _map_deepgram_lang(new_lang)
+                        plugin.update_options(language=dg_lang)
+                        logger.info(f"[STT] Live Deepgram nova-3 language switch -> {dg_lang}")
         except Exception as data_err:
             logger.debug(f"Ignored data packet: {data_err}")
 
@@ -463,17 +490,23 @@ async def voice_session(ctx: agents.JobContext):
     stt_session = aiohttp.ClientSession(connector=connector)
 
     if STT_TYPE == "deepgram" and DEEPGRAM_KEY:
-        logger.info(f"Using Deepgram STT (nova-3, language={STT_LANGUAGE})")
+        dg_lang = _map_deepgram_lang(stt_state["lang"])
+        logger.info(f"Using Deepgram STT (nova-3, language={dg_lang})")
         stt_plugin = deepgram.STT(
             model="nova-3",
-            language=STT_LANGUAGE,
+            language=dg_lang,
             detect_language=False,
             smart_format=True,
             interim_results=True,
             api_key=DEEPGRAM_KEY,
             http_session=stt_session,
-            keyterm=["AURA", "ASE Lab", "arXiv", "Semantic Scholar", "Firecrawl", "software engineering", "halo", "riset"]
+            keyterm=[
+                "AURA", "ASE Lab", "arXiv", "Semantic Scholar", "Firecrawl",
+                "LeetCode", "Two Sum", "palindrome", "reverse string",
+                "software engineering", "fine-tuning", "RAG", "LLM", "halo", "riset",
+            ],
         )
+        stt_state["plugin"] = stt_plugin
     else:
         if STT_TYPE == "deepgram" and not DEEPGRAM_KEY:
             logger.warning("STT_TYPE=deepgram selected without DEEPGRAM_API_KEY; falling back to local faster-whisper (id).")
@@ -484,8 +517,8 @@ async def voice_session(ctx: agents.JobContext):
             language=active_stt_lang,
             device=STT_DEVICE,
             compute_type=STT_COMPUTE_TYPE,
-            beam_size=2,
-            cpu_threads=6,
+            beam_size=STT_BEAM_SIZE,
+            cpu_threads=STT_CPU_THREADS,
         )
         stt_state["plugin"] = stt_plugin
         if hasattr(stt_plugin, "set_language"):
@@ -510,8 +543,9 @@ async def voice_session(ctx: agents.JobContext):
         stt=stt_plugin,
         tts=TTS_PLUGIN,
         vad=silero.VAD.load(
-            min_silence_duration=0.42,
-            min_speech_duration=0.08,
+            min_silence_duration=0.65,
+            min_speech_duration=0.10,
+            prefix_padding_duration=0.45,
         ),
         preemptive_generation=True,
         turn_handling=TurnHandlingOptions(
