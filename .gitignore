@@ -110,7 +110,7 @@ agent_resources/
 .agents/
 _agent/
 _agents/
-brain/
+/brain/
 /output
 /scripts/experimental
 /scripts/reference_audio
