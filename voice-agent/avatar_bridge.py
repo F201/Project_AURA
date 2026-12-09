@@ -74,10 +74,30 @@ class AvatarBridge:
                 reliable=True,
                 topic=_TOPIC,
             )
-            logger.debug("[BRIDGE] sent: %s (%.1fs)", names, duration)
+            logger.info("[BRIDGE] sent expression: %s (%.1fs)", names, duration)
         except Exception as exc:
             # Never propagate — a LiveKit hiccup must not silence AURA's voice
-            logger.debug("[BRIDGE] publish failed (non-fatal): %s", exc)
+            logger.warning("[BRIDGE] publish failed (non-fatal): %s", exc)
+
+    async def send_status(self, state: str, message: str = "") -> None:
+        """Broadcast voice engine readiness / CUDA warmup status to the dashboard UI."""
+        if not self.enabled or self._room is None:
+            return
+        payload = json.dumps(
+            {
+                "type": "voice_status",
+                "state": state,
+                "message": message,
+            }
+        ).encode()
+        try:
+            await self._room.local_participant.publish_data(
+                payload,
+                reliable=True,
+                topic=_TOPIC,
+            )
+        except Exception as exc:
+            logger.debug("[BRIDGE] status publish failed (non-fatal): %s", exc)
 
     async def send_neutral(self) -> None:
         """Reset the avatar to its default idle expression."""

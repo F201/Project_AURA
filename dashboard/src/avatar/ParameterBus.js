@@ -1,5 +1,6 @@
 // Priority table — higher number wins per parameter each frame.
-const PRIORITY = { idle: 1, tracking: 2, expression: 4 }
+// `lipsync` (5) lets live speech mouth movement override resting expression mouth openness.
+const PRIORITY = { idle: 1, tracking: 2, expression: 4, lipsync: 5 }
 
 export class ParameterBus {
   constructor(physicsOutputParams) {

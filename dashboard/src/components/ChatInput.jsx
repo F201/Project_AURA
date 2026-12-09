@@ -2,15 +2,17 @@ import { useState, useRef, useEffect } from 'react'
 
 export default function ChatInput({ onSend, disabled }) {
     const [text, setText] = useState('')
+    const [overflows, setOverflows] = useState(false)
     const textareaRef = useRef(null)
 
-    // Auto-resize textarea
     useEffect(() => {
         const el = textareaRef.current
-        if (el) {
-            el.style.height = 'auto'
-            el.style.height = Math.min(el.scrollHeight, 150) + 'px'
-        }
+        if (!el) return
+        el.style.height = 'auto'
+        const maxH = 150
+        const nextH = Math.min(el.scrollHeight, maxH)
+        el.style.height = `${nextH}px`
+        setOverflows(el.scrollHeight > maxH)
     }, [text])
 
     const handleSubmit = () => {
@@ -28,26 +30,27 @@ export default function ChatInput({ onSend, disabled }) {
     }
 
     return (
-        <div className="flex items-end gap-3 p-4 bg-white rounded-3xl border border-slate-200 shadow-xl relative group transition-all focus-within:border-primary/50 focus-within:ring-4 focus-within:ring-primary/5">
+        <div className="flex items-end gap-2.5 px-3 py-2.5 bg-white rounded-2xl border border-slate-200 shadow-xs transition-colors focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/15">
             <textarea
                 ref={textareaRef}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Message AURA..."
+                placeholder="Tanya AURA tentang riset, paper arXiv / Semantic Scholar, atau apa saja..."
                 disabled={disabled}
                 rows={1}
-                className="flex-1 bg-transparent text-[15px] resize-none outline-none py-2 px-3 placeholder-slate-400 text-slate-800 disabled:opacity-50"
+                className={`flex-1 bg-transparent text-[15px] leading-6 resize-none outline-none py-1.5 px-2.5 placeholder-slate-400 text-slate-800 disabled:opacity-50 ${overflows ? 'overflow-y-auto custom-scrollbar' : 'overflow-hidden'}`}
             />
 
             <button
                 type="button"
                 onClick={handleSubmit}
                 disabled={!text.trim() || disabled}
-                className="flex items-center justify-center w-11 h-11 rounded-2xl aura-gradient text-white transition-all disabled:opacity-20 shadow-lg shadow-primary/20 cursor-pointer disabled:cursor-not-allowed hover:scale-105 active:scale-95"
+                aria-label="Kirim pesan"
+                className="flex items-center justify-center w-9 h-9 rounded-xl aura-gradient text-white transition-opacity disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed shrink-0"
             >
-                <span className="material-icons-round">
-                    {disabled ? 'hourglass_top' : 'send'}
+                <span className="material-icons-round text-lg">
+                    {disabled ? 'hourglass_top' : 'arrow_upward'}
                 </span>
             </button>
         </div>

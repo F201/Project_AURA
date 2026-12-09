@@ -1,20 +1,14 @@
 /**
- * AvatarRenderer — Phase 3 (ParameterBus architecture gated by USE_PARAMETER_BUS)
+ * AvatarRenderer — Live2D Cubism 4 renderer powered by ParameterBus.
  *
- * New path (USE_PARAMETER_BUS = true):
- *   ParameterBus → priority-resolved single write per param per frame
- *   IdleLayer (P1), TrackingLayer (P2), ExpressionLayer (P4)
- *   Physics output params blocklisted — never manually overridden
- *   Expression fade-in / fade-out, blend mode parity with VTube Studio
- *   Blink runs freely; expression P4 wins eye params during wink etc.
- *   expDecay replaces framerate-dependent lerp
+ * Loads the custom AURA-ASE model when present locally (`/models/aura-ase/aura.model3.json`),
+ * and gracefully falls back to the bundled model (`/models/hutao/Hu Tao.model3.json`) on clean
+ * clones so teammates never hit a broken avatar canvas.
  *
- * Old path (USE_PARAMETER_BUS = false):
- *   Original code - kept intact, no regressions.
- *
- * Ref API (both paths):
+ * Ref API:
  *   setExpression(names[], duration)
  *   setSpeaking(bool)
+ *   setSearching(bool)
  *   setMouthOpen(0–1)
  *   setParameter(id, value)
  *   resetNeutral()
@@ -30,67 +24,22 @@ import { IdleLayer } from '../avatar/layers/IdleLayer.js'
 import { TrackingLayer } from '../avatar/layers/TrackingLayer.js'
 import { ExpressionLayer } from '../avatar/layers/ExpressionLayer.js'
 
-// Flip to true + delete old path + delete this constant once QA passes all acceptance criteria.
-const USE_PARAMETER_BUS = true
-
 Live2DModel.registerTicker(PIXI.Ticker)
 
-const MODEL_URL = '/models/hutao/Hu Tao.model3.json'
+const PRIMARY_MODEL_URL  = '/models/aura-ase/aura.model3.json'
+const FALLBACK_MODEL_URL = '/models/hutao/Hu Tao.model3.json'
 
 const EXPRESSION_FILES = {
-  smile: 'SmileLock.exp3.json',
-  sad: 'SadLock.exp3.json',
-  angry: 'Angry.exp3.json',
-  ghost: 'Ghost.exp3.json',
-  ghost_nervous: 'GhostChange.exp3.json',
   shadow: 'Shadow.exp3.json',
-  pupil_shrink: 'PupilShrink.exp3.json',
-  eyeshine_off: 'EyeshineOff.exp3.json',
-  blush: 'SmileLock.exp3.json',
-  embarrassed: 'GhostChange.exp3.json',
+  pupil_shrink: 'SwirlEyes.exp3.json',
+  ghost: 'HeartEyes.exp3.json',
+  ghost_nervous: 'SwirlEyes.exp3.json',
 }
 
-const EXPRESSION_TO_MOOD = {
-  smile: 'happy',
-  sad: 'neutral',
-  angry: 'thinking',
-  ghost: 'playful',
-  ghost_nervous: 'curious',
-  shadow: 'thinking',
-  pupil_shrink: 'curious',
-  eyeshine_off: 'sleepy',
-  wink: 'playful',
-}
+// Persistent appearance overrides applied when AURA-ASE is active (bagless twin-tail look)
+const AURA_APPEARANCE_PARAMS = { jkbao: 1.0 }
 
-const STATE = { IDLE: 'idle', SPEAKING: 'speaking' }
-
-const MOODS = {
-  neutral: { mouthForm: 0, browForm: 0, browRaise: 0, eyeSmile: 0 },
-  happy: { mouthForm: 0.65, browForm: 0.30, browRaise: 0.45, eyeSmile: 0.55 },
-  curious: { mouthForm: 0.20, browForm: -0.10, browRaise: 0.50, eyeSmile: 0 },
-  playful: { mouthForm: 0.90, browForm: 0.50, browRaise: 0.70, eyeSmile: 0.30 },
-  sleepy: { mouthForm: -0.05, browForm: 0.10, browRaise: -0.15, eyeSmile: 0 },
-  thinking: { mouthForm: 0.10, browForm: -0.20, browRaise: 0.35, eyeSmile: 0 },
-}
-
-const MOOD_POOLS = {
-  [STATE.IDLE]: [
-    ['neutral', 0.15], ['happy', 0.35], ['curious', 0.20],
-    ['playful', 0.10], ['sleepy', 0.10], ['thinking', 0.10],
-  ],
-  [STATE.SPEAKING]: [
-    ['neutral', 0.10], ['happy', 0.45], ['curious', 0.20],
-    ['playful', 0.20], ['thinking', 0.05],
-  ],
-}
-
-function pickWeightedMood(state) {
-  const pool = MOOD_POOLS[state] ?? MOOD_POOLS[STATE.IDLE]
-  const r = Math.random()
-  let acc = 0
-  for (const [key, w] of pool) { acc += w; if (r < acc) return MOODS[key] }
-  return MOODS.neutral
-}
+const STATE = { IDLE: 'idle', SPEAKING: 'speaking', SEARCHING: 'searching' }
 
 // ── Module-scoped singleton ────────────────────────────────────────────────────
 let _app = null
@@ -98,19 +47,111 @@ let _model = null
 let _loaded = false
 let _mouthOpen = 0
 let _state = STATE.IDLE
-
-// Old-path only
-let _expressionActive = false
-let _pendingMood = null
-
-// New-path only
 let _bus = null
 let _idleLayer = null
 let _trackingLayer = null
 let _expressionLayer = null
+let _modelBaseHeight = null
+
+function createAnimeBlushTexture() {
+  try {
+    if (typeof document === 'undefined' || !PIXI.Texture?.from) return null
+    const w = 256, h = 128
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+
+    ctx.save()
+    ctx.translate(w * 0.5, h * 0.5)
+    ctx.scale(1.0, 0.52)
+    const grad = ctx.createRadialGradient(0, 0, 6, 0, 0, w * 0.44)
+    grad.addColorStop(0.0,  'rgba(255, 118, 144, 0.42)')
+    grad.addColorStop(0.45, 'rgba(255, 140, 162, 0.22)')
+    grad.addColorStop(0.78, 'rgba(255, 165, 182, 0.05)')
+    grad.addColorStop(1.0,  'rgba(255, 180, 194, 0.0)')
+    ctx.fillStyle = grad
+    ctx.beginPath()
+    ctx.arc(0, 0, w * 0.44, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.restore()
+
+    ctx.save()
+    ctx.strokeStyle = 'rgba(232, 82, 114, 0.34)'
+    ctx.lineWidth = 3.8
+    ctx.lineCap = 'round'
+    for (const ox of [-30, 0, 30]) {
+      ctx.beginPath()
+      ctx.moveTo(w * 0.5 + ox + 8, h * 0.34)
+      ctx.lineTo(w * 0.5 + ox - 8, h * 0.68)
+      ctx.stroke()
+    }
+    ctx.restore()
+
+    return PIXI.Texture.from(canvas)
+  } catch {
+    return null
+  }
+}
+
+function getPartDrawableIndices(core, partId) {
+  const partIndex = core.getPartIndex ? core.getPartIndex(partId) : -1
+  const parentParts = core._model?.drawables?.parentPartIndices
+  if (partIndex < 0 || !parentParts) return []
+  const indices = []
+  for (let i = 0; i < parentParts.length; i++) {
+    if (parentParts[i] === partIndex) indices.push(i)
+  }
+  return indices
+}
+
+function getAggregateBounds(internalModel, indices) {
+  if (!indices?.length || !internalModel.getDrawableBounds) return null
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  const tmp = new PIXI.Rectangle()
+  for (const idx of indices) {
+    const b = internalModel.getDrawableBounds(idx, tmp)
+    if (!b || b.width <= 0 || b.height <= 0) continue
+    if (b.x < minX) minX = b.x
+    if (b.y < minY) minY = b.y
+    if (b.x + b.width > maxX) maxX = b.x + b.width
+    if (b.y + b.height > maxY) maxY = b.y + b.height
+  }
+  return Number.isFinite(minX) ? { x: minX, y: minY, width: maxX - minX, height: maxY - minY } : null
+}
+
+function layoutModel(width, height) {
+  if (!_app || !_model) return
+  const baseH = _modelBaseHeight || (_model.height / (_model.scale.y || 1))
+  _modelBaseHeight = baseH
+  _model.scale.set((height / baseH) * 1.4)
+  _model.anchor.set(0.5, 0.0)
+  _model.position.set(width * 0.5, 0)
+}
+
+function resizeSingleton(width, height) {
+  if (!_app) return
+  if (_app.screen.width !== width || _app.screen.height !== height) {
+    _app.renderer.resize(width, height)
+  }
+  layoutModel(width, height)
+}
+
+function loadLive2DWithFallback() {
+  return Live2DModel.from(PRIMARY_MODEL_URL, { autoInteract: false })
+    .then((model) => ({ model, isAuraAse: true }))
+    .catch(() =>
+      Live2DModel.from(FALLBACK_MODEL_URL, { autoInteract: false })
+        .then((model) => ({ model, isAuraAse: false }))
+    )
+}
 
 function initSingleton(width, height) {
-  if (_app) return
+  if (_app) {
+    resizeSingleton(width, height)
+    return
+  }
 
   _app = new PIXI.Application({
     backgroundAlpha: 0,
@@ -121,212 +162,155 @@ function initSingleton(width, height) {
     autoDensity: true,
   })
 
-  Live2DModel.from(MODEL_URL, { autoInteract: false })
-    .then((model) => {
+  loadLive2DWithFallback()
+    .then(({ model, isAuraAse }) => {
       _model = model
+      _modelBaseHeight = model.height
       _app.stage.addChild(model)
+      layoutModel(_app.screen.width, _app.screen.height)
 
-      const logicalW = _app.screen.width
-      const logicalH = _app.screen.height
-      const autoScale = (logicalH / model.height) * 1.4
-      model.scale.set(autoScale)
-      model.anchor.set(0.5, 0.0)
-      model.position.set(logicalW * 0.5, 0)
-
-      const core = model.internalModel.coreModel
+      const internalModel = model.internalModel
+      const core = internalModel.coreModel
       const origCoreUpdate = core.update.bind(core)
-      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 
-      if (USE_PARAMETER_BUS) {
-        // ── New path ─────────────────────────────────────────────────────────
-        // Neutralise SDK ExpressionManager so it writes zeros at step 3 each frame.
-        // Our bus flush at step 7 overwrites those zeros with the correct values.
-        _model.expression(null)
+      // Neutralise SDK built-in expression/breath/blink so ParameterBus owns motion cleanly.
+      _model.expression(null)
+      internalModel.breath = null
+      internalModel.eyeBlink = null
 
-        _bus = new ParameterBus(PHYSICS_OUTPUT_PARAMS)
-        _idleLayer = new IdleLayer(_bus)
-        _trackingLayer = new TrackingLayer(_bus)
-        _expressionLayer = new ExpressionLayer(_bus, EXPRESSION_FILES)
+      _bus = new ParameterBus(PHYSICS_OUTPUT_PARAMS)
+      _idleLayer = new IdleLayer(_bus)
+      _trackingLayer = new TrackingLayer(_bus)
+      _expressionLayer = new ExpressionLayer(_bus, EXPRESSION_FILES)
 
-        let lastMs = performance.now()
+      // Head-tracked anime cheek blush (locked to live left/right eye meshes)
+      let blushTarget = 0
+      let blushCurrent = 0
+      let searchWeight = 0
+      let searchClock = 0
+      const eyeLDrawables = getPartDrawableIndices(core, 'Part22')
+      const eyeRDrawables = getPartDrawableIndices(core, 'Part23')
+      const blushTex = createAnimeBlushTexture()
+      let blushLayer = null
+      let cheekL = null
+      let cheekR = null
+      try {
+        if (blushTex && typeof model.addChild === 'function' && PIXI.Container && PIXI.Sprite) {
+          blushLayer = new PIXI.Container()
+          blushLayer.visible = false
+          cheekL = new PIXI.Sprite(blushTex)
+          cheekR = new PIXI.Sprite(blushTex)
+          for (const sp of [cheekL, cheekR]) {
+            sp.anchor.set(0.5, 0.5)
+            if (PIXI.BLEND_MODES?.NORMAL != null) sp.blendMode = PIXI.BLEND_MODES.NORMAL
+            blushLayer.addChild(sp)
+          }
+          model.addChild(blushLayer)
+        }
+      } catch {
+        blushLayer = null
+      }
 
-        core.update = function () {
-          const elapsed = Math.min((performance.now() - lastMs) / 1000, 0.1)
-          lastMs = performance.now()
+      const busCore = {
+        setParameterValueById(id, val) {
+          if (id === 'ParamCheekBlush') {
+            blushTarget = Math.max(0, Math.min(1, val))
+            return
+          }
+          core.setParameterValueById(id, val)
+        },
+      }
 
-          _idleLayer.update(elapsed, _state)
-          _trackingLayer.update(_mouthOpen)
-          _expressionLayer.update(elapsed)
-          _bus.flush(core)
-          origCoreUpdate()
+      // Hook `updateNaturalMovements` (runs AFTER saveParameters & BEFORE physics.evaluate)
+      // so all 35 physics groups receive live velocity and toggled expression params auto-reset.
+      internalModel.updateNaturalMovements = function (dtMs) {
+        const elapsed = Math.min(Math.max((dtMs || 16.67) / 1000, 0.001), 0.1)
+
+        blushTarget = 0
+        if (isAuraAse) {
+          for (const [paramId, val] of Object.entries(AURA_APPEARANCE_PARAMS)) {
+            _bus.write(paramId, val, 'idle')
+          }
+        }
+        _idleLayer.update(elapsed, _state)
+        _trackingLayer.update(_mouthOpen)
+        _expressionLayer.update(elapsed)
+        _bus.flush(busCore)
+
+        blushCurrent += (blushTarget - blushCurrent) * (1 - Math.pow(0.5, elapsed / 0.12))
+        const searchGoal = _state === STATE.SEARCHING ? 1 : 0
+        searchWeight += (searchGoal - searchWeight) * (1 - Math.pow(0.5, elapsed / 0.24))
+        if (searchWeight > 0.005) searchClock += elapsed
+      }
+
+      // Apply subtle searching body language before core update, then align cheek blush sprites.
+      core.update = function () {
+        if (searchWeight > 0.005) {
+          const w = searchWeight
+          const t = searchClock
+          if (core.addParameterValueById) {
+            core.addParameterValueById('ParamBodyAngleX', Math.sin(t * 1.15) * 8.5 * w)
+            core.addParameterValueById('ParamBodyAngleY', (-6.0 + Math.sin(t * 2.5) * 3.2) * w)
+            core.addParameterValueById('ParamBodyAngleZ', Math.sin(t * 0.95 + 0.5) * 7.0 * w)
+            core.addParameterValueById('ParamBodyAngleZ2', Math.sin(t * 1.15) * 8.5 * w)
+            core.addParameterValueById('Param',  Math.sin(t * 2.1) * 9.0 * w)
+            core.addParameterValueById('Param2', Math.cos(t * 2.1) * 6.0 * w)
+            core.addParameterValueById('Param5', -Math.sin(t * 2.1 + 0.7) * 9.0 * w)
+            core.addParameterValueById('Param6', Math.cos(t * 2.1 + 0.7) * 5.0 * w)
+          }
+          if (_app && _model && _modelBaseHeight) {
+            const baseScale = (_app.screen.height / _modelBaseHeight) * 1.4
+            _model.scale.set(baseScale * (1 + 0.045 * w))
+            _model.position.set(_app.screen.width * 0.5 + Math.sin(t * 1.15) * 10 * w, 8 * w)
+          }
+        } else if (_app && _model && _modelBaseHeight) {
+          const baseScale = (_app.screen.height / _modelBaseHeight) * 1.4
+          if (Math.abs(_model.scale.x - baseScale) > 0.0005 || Math.abs(_model.position.y) > 0.2) {
+            _model.scale.set(baseScale)
+            _model.position.set(_app.screen.width * 0.5, 0)
+          }
         }
 
-      } else {
-        // ── Old path (Phase 3, unchanged) ────────────────────────────────────
-        let lastMs = performance.now()
-
-        let blinkTimer = 0, blinkPhase = 0, nextBlink = 2 + Math.random() * 3
-        let dblBlinkPending = false
-        let dblBlinkTimer = 0, nextDblBlink = 10 + Math.random() * 10
-
-        let saccadeTimer = 0, nextSaccade = 1 + Math.random() * 2
-        let eyeTargetX = 0, eyeTargetY = 0, eyeX = 0, eyeY = 0
-
-        let moodTimer = 0, nextMoodChange = 3 + Math.random() * 4
-        let currentMood = MOODS.happy
-        let mouthFormC = 0, browFormC = 0, browRaiseC = 0, eyeSmileC = 0
-
-        let tiltTimer = 0, nextTilt = 6 + Math.random() * 8
-        let tiltTarget = 0, tiltC = 0
-        let tiltHolding = false, tiltHoldTimer = 0, tiltHoldDuration = 0
-
-        let nodPhase = 0
-
-        core.update = function () {
-          const now = performance.now() / 1000
-          const elapsed = Math.min((performance.now() - lastMs) / 1000, 0.1)
-          lastMs = performance.now()
-
-          const speaking = _state === STATE.SPEAKING
-          const lerpSpd = speaking ? 5.0 : 3.5
-
-          core.setParameterValueById('ParamBreath',
-            Math.sin(now * (speaking ? 1.1 : 0.75)) * 0.5 + 0.5)
-
-          const swayAmt = speaking ? 0.35 : 1.0
-          const bX = (Math.sin(now * 0.31) * 12 + Math.sin(now * 0.73) * 3) * swayAmt
-          const bY = (Math.sin(now * 0.19) * 5 + Math.sin(now * 0.47) * 2) * swayAmt
-          const bZ = (Math.sin(now * 0.13) * 5 + Math.sin(now * 0.41) * 2) * swayAmt
-
-          let nodY = 0
-          if (speaking) { nodPhase += elapsed * 2.6; nodY = Math.sin(nodPhase) * 3.5 }
-          else { nodPhase = 0 }
-
-          if (!speaking) {
-            tiltTimer += elapsed
-            if (!tiltHolding && tiltTimer >= nextTilt) {
-              tiltTarget = (Math.random() < 0.5 ? 1 : -1) * (7 + Math.random() * 7)
-              tiltTimer = 0
-              nextTilt = 6 + Math.random() * 8
-              tiltHolding = true
-              tiltHoldTimer = 0
-              tiltHoldDuration = 0.9 + Math.random() * 0.8
-            }
-          }
-          if (tiltHolding) {
-            tiltHoldTimer += elapsed
-            if (tiltHoldTimer >= tiltHoldDuration) { tiltTarget = 0; tiltHolding = false }
-          }
-          tiltC += (tiltTarget - tiltC) * elapsed * (tiltTarget !== 0 ? 6.0 : 2.2)
-
-          core.setParameterValueById('ParamAngleX', bX)
-          core.setParameterValueById('ParamAngleY', bY + nodY)
-          core.setParameterValueById('ParamAngleZ', bZ + tiltC)
-          core.setParameterValueById('ParamBodyAngleX', Math.sin(now * 0.28) * 4 * swayAmt)
-          core.setParameterValueById('ParamBodyAngleZ', Math.sin(now * 0.21) * 3 * swayAmt)
-
-          core.setParameterValueById('ParamMouthOpenY', _mouthOpen)
-
-          if (!_expressionActive) {
-            if (_pendingMood) {
-              currentMood = _pendingMood
-              _pendingMood = null
-              moodTimer = 0
-              nextMoodChange = 3 + Math.random() * 3
-            }
-
-            moodTimer += elapsed
-            if (moodTimer >= nextMoodChange) {
-              moodTimer = 0
-              nextMoodChange = speaking ? 2 + Math.random() * 2.5 : 3 + Math.random() * 5
-              currentMood = pickWeightedMood(_state)
-
-              if (currentMood === MOODS.curious) { eyeTargetY = 0.45 + Math.random() * 0.30; nextSaccade = saccadeTimer + 3 }
-              if (currentMood === MOODS.thinking) { eyeTargetX = -(0.4 + Math.random() * 0.3); eyeTargetY = 0.4 + Math.random() * 0.3; nextSaccade = saccadeTimer + 4 }
-            }
-
-            const lm = elapsed * lerpSpd
-            mouthFormC += (currentMood.mouthForm - mouthFormC) * lm
-            browFormC += (currentMood.browForm - browFormC) * lm
-            browRaiseC += (currentMood.browRaise - browRaiseC) * lm
-            eyeSmileC += (currentMood.eyeSmile - eyeSmileC) * lm
-
-            const mfBoost = speaking ? 0.20 : 0
-            core.setParameterValueById('ParamMouthForm', clamp(mouthFormC + mfBoost, -1, 1))
-            core.setParameterValueById('ParamBrowLForm', browFormC)
-            core.setParameterValueById('ParamBrowRForm', browFormC)
-            core.setParameterValueById('Param37', browRaiseC)
-            core.setParameterValueById('ParamEyeLSmile', eyeSmileC)
-            core.setParameterValueById('ParamEyeRSmile', eyeSmileC)
-          }
-
-          saccadeTimer += elapsed
-          if (saccadeTimer >= nextSaccade) {
-            if (speaking) {
-              eyeTargetX = (Math.random() * 2 - 1) * 0.25
-              eyeTargetY = (Math.random() * 2 - 1) * 0.15
-              nextSaccade = saccadeTimer + 0.8 + Math.random() * 1.0
-            } else {
-              eyeTargetX = (Math.random() * 2 - 1) * 0.65
-              const r = Math.random()
-              if (r < 0.20) eyeTargetY = 0.5 + Math.random() * 0.35
-              else if (r < 0.35) eyeTargetY = -0.3 - Math.random() * 0.25
-              else eyeTargetY = (Math.random() * 2 - 1) * 0.4
-              nextSaccade = saccadeTimer + 1.5 + Math.random() * 2.5
-            }
-          }
-          const gzSpd = speaking ? 5.0 : 3.5
-          eyeX += (eyeTargetX - eyeX) * elapsed * gzSpd
-          eyeY += (eyeTargetY - eyeY) * elapsed * gzSpd
-          core.setParameterValueById('ParamEyeBallX', clamp(eyeX, -1, 1))
-          core.setParameterValueById('ParamEyeBallY', clamp(eyeY, -1, 1))
-
-          if (!speaking) {
-            dblBlinkTimer += elapsed
-            if (dblBlinkTimer >= nextDblBlink) {
-              dblBlinkPending = true
-              dblBlinkTimer = 0
-              nextDblBlink = 10 + Math.random() * 12
-            }
-          }
-
-          const isSleepy = currentMood === MOODS.sleepy
-          const bspd = speaking ? 11 : (isSleepy ? 6 : 9)
-          blinkTimer += elapsed
-
-          if (blinkPhase === 0 && blinkTimer >= nextBlink && !_expressionActive) {
-            blinkPhase = 1; blinkTimer = 0
-          }
-          if (blinkPhase === 1) {
-            const v = clamp(1 - blinkTimer * bspd, 0, 1)
-            core.setParameterValueById('ParamEyeLOpen', v)
-            core.setParameterValueById('ParamEyeROpen', v)
-            if (v <= 0) { blinkPhase = 2; blinkTimer = 0 }
-          } else if (blinkPhase === 2) {
-            const v = clamp(blinkTimer * bspd, 0, 1)
-            core.setParameterValueById('ParamEyeLOpen', v)
-            core.setParameterValueById('ParamEyeROpen', v)
-            if (v >= 1) {
-              blinkPhase = 0; blinkTimer = 0
-              if (dblBlinkPending) {
-                nextBlink = 0.06 + Math.random() * 0.08
-                dblBlinkPending = false
-              } else if (isSleepy) {
-                nextBlink = 1.5 + Math.random() * 2.0
-              } else if (speaking) {
-                nextBlink = 4.0 + Math.random() * 3.0
-              } else { nextBlink = 3.0 + Math.random() * 5.0 }
-            }
-          } else {
-            if (!_expressionActive) {
-              const restOpen = isSleepy ? 0.72 : 1.0
-              core.setParameterValueById('ParamEyeLOpen', restOpen)
-              core.setParameterValueById('ParamEyeROpen', restOpen)
-            }
-          }
-
-          origCoreUpdate()
+        origCoreUpdate()
+        if (!blushLayer || !cheekL || !cheekR) return
+        if (blushCurrent < 0.01) {
+          blushLayer.visible = false
+          return
         }
+        const bL = getAggregateBounds(internalModel, eyeLDrawables)
+        const bR = getAggregateBounds(internalModel, eyeRDrawables)
+        if (!bL || !bR) {
+          blushLayer.visible = false
+          return
+        }
+
+        const cxL = bL.x + bL.width * 0.5, cyL = bL.y + bL.height * 0.5
+        const cxR = bR.x + bR.width * 0.5, cyR = bR.y + bR.height * 0.5
+        const leftFirst = cxL <= cxR
+        const p1x = leftFirst ? cxL : cxR, p1y = leftFirst ? cyL : cyR
+        const p2x = leftFirst ? cxR : cxL, p2y = leftFirst ? cyR : cyL
+
+        const rot = Math.atan2(p2y - p1y, p2x - p1x)
+        const eyeSpan = Math.hypot(p2x - p1x, p2y - p1y)
+        if (eyeSpan < 10) return
+
+        const downX = -Math.sin(rot), downY = Math.cos(rot)
+        const dirX = Math.cos(rot), dirY = Math.sin(rot)
+        const drop = eyeSpan * 0.30, outShift = eyeSpan * 0.04
+        const posL = internalModel.localTransform.apply(new PIXI.Point(p1x + downX * drop - dirX * outShift, p1y + downY * drop - dirY * outShift))
+        const posR = internalModel.localTransform.apply(new PIXI.Point(p2x + downX * drop + dirX * outShift, p2y + downY * drop + dirY * outShift))
+        const ltScale = Math.hypot(internalModel.localTransform.a, internalModel.localTransform.b) || 1
+        const blushW = eyeSpan * 0.52 * ltScale
+        const blushH = eyeSpan * 0.27 * ltScale
+
+        for (const [sp, pos] of [[cheekL, posL], [cheekR, posR]]) {
+          sp.position.set(pos.x, pos.y)
+          sp.width = blushW
+          sp.height = blushH
+          sp.rotation = rot
+          sp.alpha = blushCurrent
+        }
+        blushLayer.visible = true
       }
 
       _loaded = true
@@ -351,105 +335,22 @@ export const AvatarRenderer = forwardRef(function AvatarRenderer(props, ref) {
   useImperativeHandle(ref, () => ({
     setExpression(names, duration) {
       if (!_loaded || !_model) return
-
-      if (USE_PARAMETER_BUS) {
-        _expressionLayer.setExpression(names, duration)
-        return
-      }
-
-      // ── Old path ────────────────────────────────────────────────────────────
-      _expressionActive = true
-
-      for (const name of names) {
-        const moodKey = EXPRESSION_TO_MOOD[name]
-        if (moodKey) { _pendingMood = MOODS[moodKey]; break }
-      }
-
-      for (const name of names) {
-        const file = EXPRESSION_FILES[name]
-        if (file) _model.expression(file)
-
-        const c = _model.internalModel.coreModel
-        if (name === 'wink') {
-          const startTime = performance.now()
-          const winkInterval = setInterval(() => {
-            if (!_loaded || !_model) {
-              clearInterval(winkInterval)
-              return
-            }
-            const elapsed = (performance.now() - startTime) / 1000
-            const core = _model.internalModel.coreModel
-            if (elapsed < 0.16) {
-              const progress = elapsed / 0.16
-              core.setParameterValueById('ParamEyeLOpen', 1.0 - progress)
-              core.setParameterValueById('ParamBrowLForm', -progress)
-              core.setParameterValueById('ParamMouthForm', progress)
-            } else if (elapsed < 0.31) {
-              core.setParameterValueById('ParamEyeLOpen', 0.0)
-              core.setParameterValueById('ParamBrowLForm', -1.0)
-              core.setParameterValueById('ParamMouthForm', 1.0)
-            } else if (elapsed < 0.51) {
-              const progress = (elapsed - 0.31) / 0.20
-              core.setParameterValueById('ParamEyeLOpen', progress)
-              core.setParameterValueById('ParamBrowLForm', -1.0 + progress)
-              core.setParameterValueById('ParamMouthForm', 1.0 - progress)
-            } else {
-              core.setParameterValueById('ParamEyeLOpen', 1.0)
-              core.setParameterValueById('ParamBrowLForm', 0.0)
-              core.setParameterValueById('ParamMouthForm', 0.0)
-              clearInterval(winkInterval)
-            }
-          }, 16)
-        } else if (name === 'tongue') {
-          c.setParameterValueById('ParamMouthOpenY', 1.0)
-          c.setParameterValueById('ParamMouthForm', -1.0)
-        } else if (name === 'pouting') {
-          c.setParameterValueById('ParamMouthForm', -1.0)
-          c.setParameterValueById('ParamBrowLForm', -1.0)
-          c.setParameterValueById('ParamBrowRForm', -1.0)
-        } else if (name === 'curious idle') {
-          c.setParameterValueById('ParamBrowLForm', 0.5)
-          c.setParameterValueById('ParamBrowRForm', -0.5)
-        } else if (name === 'pleading') {
-          c.setParameterValueById('ParamBrowLY', 1.0)
-          c.setParameterValueById('ParamBrowRY', 1.0)
-          c.setParameterValueById('ParamMouthForm', -0.5)
-        }
-      }
-
-      setTimeout(() => {
-        _expressionActive = false
-        if (_model) {
-          _model.expression()
-          const c = _model.internalModel.coreModel
-          c.setParameterValueById('ParamEyeLOpen', 1.0)
-          c.setParameterValueById('ParamEyeROpen', 1.0)
-          c.setParameterValueById('ParamBrowLForm', 0.0)
-          c.setParameterValueById('ParamBrowRForm', 0.0)
-          c.setParameterValueById('ParamBrowLY', 0.0)
-          c.setParameterValueById('ParamBrowRY', 0.0)
-          c.setParameterValueById('ParamMouthForm', 0.0)
-        }
-      }, duration * 1000)
+      _expressionLayer.setExpression(names, duration)
     },
-
     setSpeaking(active) {
-      _state = active ? STATE.SPEAKING : STATE.IDLE
+      if (active) _state = STATE.SPEAKING
+      else if (_state === STATE.SPEAKING) _state = STATE.IDLE
     },
-
+    setSearching(active) {
+      if (active) _state = STATE.SEARCHING
+      else if (_state === STATE.SEARCHING) _state = STATE.IDLE
+    },
     setParameter(name, value) {
       _model?.internalModel.coreModel.setParameterValueById(name, value)
     },
-
     resetNeutral() {
-      if (USE_PARAMETER_BUS) {
-        _expressionLayer?.clear()
-        return
-      }
-      _expressionActive = false
-      _model?.expression()
+      _expressionLayer?.clear()
     },
-
     setMouthOpen(v) {
       _mouthOpen = Math.max(0, Math.min(1, v))
     },

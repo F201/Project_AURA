@@ -3,7 +3,10 @@ VTube Studio Controller — Trigger VTube expressions via API
 Bilingual: English + Japanese emotion detection
 """
 import asyncio
-import pyvts
+try:
+    import pyvts
+except ImportError:
+    pyvts = None
 import logging
 import re
 import os
@@ -23,7 +26,7 @@ class VTubeController:
         }
         self.vts = None
         self.connected = False
-        self.is_enabled = os.getenv("VTUBE_ENABLED", "false").lower() == "true"
+        self.is_enabled = (os.getenv("VTUBE_ENABLED", "false").lower() == "true") and (pyvts is not None)
         self._connected_loop = None  # Track which event loop owns the VTS connection
         self._vts_lock = asyncio.Lock()  # Serialize all VTS API requests
         self.active_expressions = {}  # name -> hotkey_id, tracks which expressions are currently active

@@ -1,4 +1,5 @@
 export const PHYSICS_OUTPUT_PARAMS = new Set([
+  // Hu Tao legacy physics outputs
   'ParamAngleX2', 'ParamAngleY2', 'ParamAngleZ2',
   'ParamBodyAngleX2', 'ParamBodyAngleY2', 'ParamBodyAngleZ2',
   'Param73', 'Param74',
@@ -30,4 +31,22 @@ export const PHYSICS_OUTPUT_PARAMS = new Set([
   'Param78', 'Param79',
   'Param81', 'Param82',
   'Param83', 'Param84',
+
+  // AURA-ASE (Allium-based) secondary physics outputs
+  'Param', 'Param2', 'Param3', 'Param4',
+  'ParamHairFront', 'ParamHairFront2', 'ParamHairFront3', 'ParamHairFront4',
+  'ParamHairBack', 'ParamHairBack2', 'ParamHairBack3', 'ParamHairBack4',
+  'ParamHairBack5', 'ParamHairBack6', 'ParamHairBack7', 'ParamHairBack8',
+  'ParamHairBack9', 'ParamHairBack10', 'ParamHairBack11', 'ParamHairBack12',
+  'ParamHairBack13', 'ParamHairBack14', 'ParamHairBack15', 'ParamHairBack16',
+  'ParamHairBack17', 'ParamHairBack18', 'ParamHairBack19', 'ParamHairBack20',
+  'ParamHairBack21', 'ParamHairBack22',
+  'Param_Angle_Rotation_1_ArtMesh124', 'Param_Angle_Rotation_2_ArtMesh124', 'Param_Angle_Rotation_3_ArtMesh124', 'Param_Angle_Rotation_4_ArtMesh124', 'Param_Angle_Rotation_5_ArtMesh124',
+  'Param_Angle_Rotation_1_ArtMesh125', 'Param_Angle_Rotation_2_ArtMesh125', 'Param_Angle_Rotation_3_ArtMesh125', 'Param_Angle_Rotation_4_ArtMesh125', 'Param_Angle_Rotation_5_ArtMesh125',
+  'Param_Angle_Rotation_1_ArtMesh126', 'Param_Angle_Rotation_2_ArtMesh126', 'Param_Angle_Rotation_3_ArtMesh126', 'Param_Angle_Rotation_4_ArtMesh126', 'Param_Angle_Rotation_5_ArtMesh126',
+  'Param_Angle_Rotation_1_ArtMesh127', 'Param_Angle_Rotation_2_ArtMesh127', 'Param_Angle_Rotation_3_ArtMesh127', 'Param_Angle_Rotation_4_ArtMesh127', 'Param_Angle_Rotation_5_ArtMesh127',
+  'Param_Angle_Rotation_1_ArtMesh186', 'Param_Angle_Rotation_2_ArtMesh186', 'Param_Angle_Rotation_3_ArtMesh186', 'Param_Angle_Rotation_4_ArtMesh186', 'Param_Angle_Rotation_5_ArtMesh186',
+  'Param_Angle_Rotation_1_ArtMesh187', 'Param_Angle_Rotation_2_ArtMesh187', 'Param_Angle_Rotation_3_ArtMesh187', 'Param_Angle_Rotation_4_ArtMesh187', 'Param_Angle_Rotation_5_ArtMesh187',
+  'Param_Angle_Rotation_1_ArtMesh188', 'Param_Angle_Rotation_2_ArtMesh188', 'Param_Angle_Rotation_3_ArtMesh188', 'Param_Angle_Rotation_4_ArtMesh188', 'Param_Angle_Rotation_5_ArtMesh188',
+  'Param_Angle_Rotation_1_ArtMesh189', 'Param_Angle_Rotation_2_ArtMesh189', 'Param_Angle_Rotation_3_ArtMesh189', 'Param_Angle_Rotation_4_ArtMesh189', 'Param_Angle_Rotation_5_ArtMesh189',
 ])

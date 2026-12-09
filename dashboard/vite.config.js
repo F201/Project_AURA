@@ -7,7 +7,7 @@ export default defineConfig({
   envDir: '../', // Load .env from project root
   server: {
     port: 5173,
-    open: true,
+    open: false,
   },
   optimizeDeps: {
     // Pre-bundle pixi-live2d-display so Vite converts its CJS deps (url, eventemitter3) to ESM
