@@ -558,6 +558,20 @@ async def voice_session(ctx: agents.JobContext):
         ),
     )
 
+    @session.on("conversation_item_added")
+    def _on_conversation_item_added(ev):
+        item = getattr(ev, "item", None)
+        if item is None:
+            return
+        role = getattr(item, "role", None)
+        if role not in ("user", "assistant"):
+            return
+        text = (getattr(item, "text_content", None) or "").strip()
+        if not text:
+            return
+        item_id = getattr(item, "id", None)
+        asyncio.create_task(BRIDGE.send_transcript(role, text, item_id=item_id))
+
     await session.start(
         room=ctx.room,
         agent=agent_instance,

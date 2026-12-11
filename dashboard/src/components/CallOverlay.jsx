@@ -22,6 +22,8 @@ export default function CallOverlay({ onClose, conversationId }) {
     const [debugMouth, setDebugMouth] = useState(0)
     const [cycling, setCycling] = useState(false)
     const [activeCueExpr, setActiveCueExpr] = useState(null)
+    const [chatHistory, setChatHistory] = useState([])
+    const [chatOpen, setChatOpen] = useState(true)
     const [sttLang, setSttLang] = useState(() => {
         try {
             const saved = localStorage.getItem('aura_stt_language')
@@ -45,7 +47,14 @@ export default function CallOverlay({ onClose, conversationId }) {
     const analyserRef = useRef(null)
     const lipRafRef = useRef(null)
     const speakTimeoutRef = useRef(null)
+    const chatEndRef = useRef(null)
     const sessionRoomRef = useRef(`aura-room-${Date.now()}`)
+
+    useEffect(() => {
+        if (chatOpen) {
+            chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+        }
+    }, [chatHistory, chatOpen])
 
     useEffect(() => {
         const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight })
@@ -156,6 +165,21 @@ export default function CallOverlay({ onClose, conversationId }) {
                                 setVoiceStatusMsg('')
                                 avatarRef.current?.setSearching(false)
                             }
+                        } else if (msg.type === 'transcript') {
+                            const text = (msg.text || '').trim()
+                            if (!text) return
+                            const role = msg.role === 'user' ? 'user' : 'assistant'
+                            const msgId = msg.id || `${role}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+                            const timestamp = msg.timestamp || Date.now()
+                            setChatHistory((prev) => {
+                                const existingIdx = prev.findIndex((item) => item.id === msgId)
+                                if (existingIdx !== -1) {
+                                    const next = [...prev]
+                                    next[existingIdx] = { ...next[existingIdx], role, text }
+                                    return next
+                                }
+                                return [...prev, { id: msgId, role, text, timestamp }]
+                            })
                         }
                     } catch {}
                 })
@@ -309,6 +333,94 @@ export default function CallOverlay({ onClose, conversationId }) {
                         {opt.label}
                     </button>
                 ))}
+            </div>
+
+            {/* Voice Chat History */}
+            <div className="absolute bottom-6 right-6 z-20 flex flex-col items-end">
+                {chatOpen ? (
+                    <div
+                        className="w-80 sm:w-[340px] max-w-[calc(100vw-3rem)] h-[min(400px,48vh)] rounded-2xl bg-white/90 border border-slate-200 shadow-xl backdrop-blur-md flex flex-col overflow-hidden"
+                        aria-label="Chat History"
+                    >
+                        <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-slate-200/80 bg-white/70 shrink-0">
+                            <div className="flex items-center gap-2 min-w-0">
+                                <span className="material-icons-round text-base text-[#f97316]">chat</span>
+                                <span className="text-xs font-bold text-slate-800 tracking-tight truncate">
+                                    Chat History
+                                </span>
+                                {chatHistory.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-orange-100 text-[#ea580c] text-[10px] font-bold tabular-nums">
+                                        {chatHistory.length}
+                                    </span>
+                                )}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setChatOpen(false)}
+                                aria-label="Minimize chat history"
+                                title="Minimize chat history"
+                                className="p-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+                            >
+                                <span className="material-icons-round text-base">expand_more</span>
+                            </button>
+                        </div>
+
+                        <div
+                            role="log"
+                            aria-live="polite"
+                            className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5"
+                        >
+                            {chatHistory.length === 0 ? (
+                                <div className="h-full flex items-center justify-center text-center px-4">
+                                    <p className="text-xs text-slate-400 leading-relaxed">
+                                        Mulai berbicara — riwayat percakapan akan muncul di sini.
+                                    </p>
+                                </div>
+                            ) : (
+                                chatHistory.map((item) => {
+                                    const isUser = item.role === 'user'
+                                    return (
+                                        <div
+                                            key={item.id}
+                                            className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+                                        >
+                                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5 px-1">
+                                                {isUser ? 'User' : 'AURA'}
+                                            </span>
+                                            <div
+                                                className={`max-w-[88%] rounded-2xl px-3 py-2 text-xs leading-relaxed break-words whitespace-pre-wrap ${
+                                                    isUser
+                                                        ? 'bg-[#f97316] text-white rounded-br-sm shadow-sm'
+                                                        : 'bg-slate-100 text-slate-800 border border-slate-200/80 rounded-bl-sm'
+                                                }`}
+                                            >
+                                                {item.text}
+                                            </div>
+                                        </div>
+                                    )
+                                })
+                            )}
+                            <div ref={chatEndRef} />
+                        </div>
+                    </div>
+                ) : (
+                    <button
+                        type="button"
+                        onClick={() => setChatOpen(true)}
+                        aria-label="Open chat history"
+                        title="Open chat history"
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/90 border border-slate-200 shadow-lg backdrop-blur-md text-xs font-bold text-slate-700 hover:text-slate-900 hover:border-slate-300 transition-all cursor-pointer"
+                    >
+                        <span className="material-icons-round text-base text-[#f97316]">chat</span>
+                        <span>Chat History</span>
+                        {chatHistory.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-orange-100 text-[#ea580c] text-[10px] font-bold tabular-nums">
+                                {chatHistory.length}
+                            </span>
+                        )}
+                        <span className="material-icons-round text-base text-slate-400">expand_less</span>
+                    </button>
+                )}
             </div>
 
             {/* Bottom Controls */}
