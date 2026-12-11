@@ -99,6 +99,31 @@ class AvatarBridge:
         except Exception as exc:
             logger.debug("[BRIDGE] status publish failed (non-fatal): %s", exc)
 
+    async def send_transcript(self, role: str, text: str, item_id: str | None = None) -> None:
+        """Broadcast a finalized user or assistant transcript entry to the dashboard UI."""
+        if not self.enabled or self._room is None:
+            return
+        cleaned = (text or "").strip()
+        if not cleaned:
+            return
+        payload = json.dumps(
+            {
+                "type": "transcript",
+                "role": "user" if role == "user" else "assistant",
+                "text": cleaned,
+                "id": item_id,
+            }
+        ).encode()
+        try:
+            await self._room.local_participant.publish_data(
+                payload,
+                reliable=True,
+                topic=_TOPIC,
+            )
+            logger.debug("[BRIDGE] sent transcript (%s): %s", role, cleaned[:60])
+        except Exception as exc:
+            logger.debug("[BRIDGE] transcript publish failed (non-fatal): %s", exc)
+
     async def send_neutral(self) -> None:
         """Reset the avatar to its default idle expression."""
         await self.send_expression([], duration=0)

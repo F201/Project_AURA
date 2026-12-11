@@ -75,7 +75,10 @@ class Prompter:
                 "JANGAN menumpuk semua emosi yang berbeda ke dalam satu list `expressions` sekaligus!\n"
                 "- Kamu bisa memanggil `set_avatar_expression` secara paralel bersamaan dengan tool riset bila sedang melakukan pencarian.\n"
                 "- JANGAN menulis tag ekspresi dalam kurung siku seperti [happy] atau *tersenyum* di dalam teks ucapan.\n"
-                "- Jawab ringkas (1-3 kalimat), natural untuk dibacakan oleh TTS (hindari markdown rumit, URL mentah, atau bullet list panjang)."
+                "- WAJIB jawab SANGAT SINGKAT dan PADAT: maksimal 1-2 kalimat pendek saja, langsung ke inti tanpa basa-basi atau bertele-tele.\n"
+                "- Gunakan bahasa yang santai, ramah, dan mudah dipahami untuk anak SMA. Hindari jargon akademik atau istilah teknis yang berat; "
+                "jika memang perlu menyebut istilah teknis, jelaskan dengan analogi sehari-hari yang sederhana.\n"
+                "- Tulis kalimat yang natural untuk dibacakan oleh TTS: hindari markdown rumit, simbol aneh, URL mentah, atau bullet list."
             )
         else:
             modality_instructions = (
